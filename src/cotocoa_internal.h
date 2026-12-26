@@ -94,7 +94,7 @@ struct cotocoa_context {
     int world_rank, world_size, current_connection, status_failed, status_due, status_waits, status_fd;
     int64_t current_step;
     uint64_t sent, received, completed, dropped;
-    double started, last_status;
+    double started, last_status, waited;
     unsigned looks;
     const char *status_directory;
     size_t status_bytes;
@@ -104,6 +104,7 @@ struct cotocoa_context {
 /* cotocoa.c */
 int ctco_fail(cotocoa_error *error, int code, const char *format, ...);
 void ctco_tell_launcher(char event);
+void ctco_waited(double started);      /* add the time since then to cotocoa_waited */
 void ctco_fatal(cotocoa_context *ctx, const char *format, ...);
 void ctco_status(cotocoa_context *ctx, const char *phase, const char *detail, int force);
 void ctco_guard(const char *operation, double started);

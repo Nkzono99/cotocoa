@@ -88,6 +88,11 @@ class Context:
         error = Error()
         return _check(getattr(self._lib, "cotocoa_"+function)(self._handle, *args, C.byref(error)), error)
 
+    def waited(self):
+        """Seconds that this process has waited for others in the calls of this context."""
+        self._require_open()
+        return self._lib.cotocoa_waited(self._handle)
+
     # -- sending arrays ------------------------------------------------------------
 
     def _prepare(self, array, step, time, offset, global_shape=None):

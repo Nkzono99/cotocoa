@@ -373,5 +373,8 @@ cotocoa: run exceeded timeout_seconds=5.0; inspect cotocoa status /path/to/.coto
 cotocoa: rank=0 program=simulation: timeout waiting for consumer; connection=0 step=3 limit=5 seconds
 ```
 
+全プログラムがContextを開くまでの待ちには、`timeout_seconds` を省略しても600秒の上限があります。
+相手のプログラムが、Contextを開く前に終了していることがあるためです。
+
 本番の長い計算では、計算全体にかかる時間より十分長い値にするか、省略（制限なし）してください。
 ジョブ全体の時間制限は、Slurmなどジョブ管理システムの側でも必ず設定してください。

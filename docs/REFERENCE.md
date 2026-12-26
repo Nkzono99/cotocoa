@@ -24,6 +24,7 @@ Fortranの型名と手続き名は `ctca_` で始まりますが、従来APIの 
 | [設定を渡して](RUNNING.md#プログラムが設定を持つ)開く | `ctx%open(name, plan=...)` | `cotocoa_open(name, plan, ...)` | `Context(name, config=...)` |
 | 閉じる | `ctx%close()` | `cotocoa_close` | `with` を抜ける、または `ctx.close()` |
 | コミュニケータ | `ctx%comm()` | `cotocoa_comm`・`cotocoa_comm_f` | `ctx.comm` |
+| 相手を待った時間の合計（秒） | `ctx%waited()` | `cotocoa_waited` | `ctx.waited()` |
 | エラーで中断する | `status` を省略する | `cotocoa_abort` | 例外を送出する |
 
 ### 渡す

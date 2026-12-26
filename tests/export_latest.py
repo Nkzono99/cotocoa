@@ -21,6 +21,11 @@ with Context(name) as ctx:
             slowest = max(slowest, time.perf_counter()-before)
         # A frame takes the consumer 50 ms. The program must never wait for it.
         assert ctx.comm.allreduce(slowest, max) < 0.04, slowest
+        # The time in flush is spent waiting, and only by the rank that hears of completions.
+        waited, before = ctx.waited(), time.perf_counter()
+        ctx.flush()
+        spent = time.perf_counter()-before
+        assert abs(ctx.waited()-waited-spent) < 0.01 and (rank > 0 or spent > 0.02), (waited, ctx.waited(), spent)
     else:
         steps = {'newest': [], 'peaks': []}
         for m in ctx.receive():

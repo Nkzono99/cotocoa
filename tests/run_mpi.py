@@ -67,7 +67,10 @@ def couple(label, programs, connections, env=(), failure=None, seconds=70, actio
     path.write_text(yaml.safe_dump(config))
     text = execute(label, [sys.executable, '-m', 'cotocoa', action, str(path), '--launcher', 'slurm',
                            '--run-dir', str(directory), *extra], env, failure)
-    return text, [json.loads(p.read_text()) for p in sorted(directory.glob('rank-*.json'))]
+    # The abort of another rank can come before the first record of a rank is written.
+    records = [p.read_text() for p in sorted(directory.glob('rank-*.json'))]
+    assert failure or all(records), 'a rank without a record'
+    return text, [json.loads(record) for record in records if record]
 
 
 def pair(test, source, target, ranks=(2, 2)):
@@ -189,6 +192,12 @@ def launch():
         execute(f'launch-one-executable-exit-{code}', [
             'srun', '--kill-on-bad-exit=0', '-n', '6', str(BUILD/'tests/selfstart_c'), '5',
             f'{sys.executable} {ROOT/"tests/export.py"} viewer'], {**env, 'COTOCOA_TEST_START': str(code)}, failure=reason, timeout=60)
+    hasty = yaml.safe_dump({'runtime': {'timeout_seconds': 10}, **yaml.safe_load(env['COTOCOA_TEST_PLAN'])})
+    execute('launch-one-executable-leaves', [
+        'srun', '--kill-on-bad-exit=0', '-n', '6', str(BUILD/'tests/selfstart_c'), '5',
+        f'{sys.executable} {ROOT/"tests/export.py"} viewer'],
+        {'COTOCOA_TEST_PLAN': hasty, 'COTOCOA_TEST_START': '1', 'COTOCOA_TEST_START_MPI': '1'},
+        failure='timeout waiting for the other programs of the job to open a context', timeout=60)
     execute('launch-no-plan', _launch_command('slurm', steps, OUTPUT, 8, 'none'), failure='no program brought a plan')
     path = OUTPUT/'launch-probe.yaml'
     plan = OUTPUT/'launch-probe-run/cotocoa.plan'

@@ -26,12 +26,12 @@ static int from_launcher(const char *const *names)
  * inside a batch job inherits from its own step. */
 int cotocoa_launch_rank(void)
 {
-    static const char *const names[]={"PMI_RANK","OMPI_COMM_WORLD_RANK","PMIX_RANK","SLURM_PROCID",NULL};
+    static const char *const names[]={"PMI_RANK","OMPI_COMM_WORLD_RANK","MV2_COMM_WORLD_RANK","PMIX_RANK","SLURM_PROCID",NULL};
     return from_launcher(names);
 }
 int cotocoa_launch_size(void)
 {
-    static const char *const names[]={"PMI_SIZE","OMPI_COMM_WORLD_SIZE","PMIX_SIZE","SLURM_STEP_NUM_TASKS","SLURM_NTASKS",NULL};
+    static const char *const names[]={"PMI_SIZE","OMPI_COMM_WORLD_SIZE","MV2_COMM_WORLD_SIZE","PMIX_SIZE","SLURM_STEP_NUM_TASKS","SLURM_NTASKS",NULL};
     return from_launcher(names);
 }
 /* A launched program tells the process that waits for it when it opens and closes its context. */

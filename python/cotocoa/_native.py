@@ -73,6 +73,7 @@ def library():
         "open": ([text, text, out, err], C.c_int),
         "close": ([ptr, err], C.c_int),
         "comm_f": ([ptr], C.c_int),
+        "waited": ([ptr], C.c_double),
         "abort": ([ptr, err], None),
         "send": send, "submit": ticket, "borrow": ticket, "submit_borrow": ticket,
         "ticket_test": ([ptr, C.POINTER(C.c_int), err], C.c_int),

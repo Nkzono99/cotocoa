@@ -94,6 +94,7 @@ module cotocoa
     procedure :: open => context_open
     procedure :: close => context_close
     procedure :: comm => context_comm
+    procedure :: waited => context_waited
     procedure, private :: send_real64_1, send_real64_2, send_real64_3
     procedure, private :: send_real32_1, send_real32_2, send_real32_3
     procedure, private :: send_int32_1, send_int32_2, send_int32_3
@@ -292,6 +293,11 @@ module cotocoa
       import
       type(c_ptr), value :: ctx
       integer(c_int) :: comm
+    end function
+    function c_waited(ctx) bind(c, name='cotocoa_waited') result(seconds)
+      import
+      type(c_ptr), value :: ctx
+      real(c_double) :: seconds
     end function
     subroutine c_abort(ctx, error) bind(c, name='cotocoa_abort')
       import
@@ -581,6 +587,13 @@ contains
     class(ctca_context), intent(in) :: self
     integer :: comm
     comm = c_comm(self%handle)
+  end function
+
+  !> Seconds that this process has waited for others in the calls of this context.
+  function context_waited(self) result(seconds)
+    class(ctca_context), intent(in) :: self
+    real(c_double) :: seconds
+    seconds = c_waited(self%handle)
   end function
 
   include 'cotocoa_arrays.inc'

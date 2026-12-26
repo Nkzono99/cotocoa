@@ -55,5 +55,6 @@ int main(void)
         for(int lane=2;lane>=0;--lane) check(cotocoa_rows_scan(ctx,"particles",lane,n*lane/3,n*(lane+1)/3-n*lane/3,&error));
         check(cotocoa_publish_rows(ctx,"particles",&o,&error)); free(q);
     }
+    check(cotocoa_flush(ctx,&error)); if(cotocoa_waited(ctx)<=0 || cotocoa_waited(ctx)>60) { return 1; }
     check(cotocoa_close(ctx,&error)); return 0;
 }

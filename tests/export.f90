@@ -76,5 +76,7 @@ program export
       deallocate (p)
     end if
   end do
+  call ctx%flush()
+  if (ctx%waited() <= 0 .or. ctx%waited() > 60) error stop 'waited'
   call ctx%close()
 end program export

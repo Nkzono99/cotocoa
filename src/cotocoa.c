@@ -96,6 +96,8 @@ void ctco_guard(const char *operation,double started)
         ctco_fatal(ctx,"timeout waiting for %s; connection=%d step=%lld limit=%.6g seconds",
             operation,ctx->current_connection,(long long)ctx->current_step,ctx->plan.timeout);
 }
+void ctco_waited(double started) { if(guard_context) guard_context->waited+=MPI_Wtime()-started; }
+double cotocoa_waited(const cotocoa_context *ctx) { return ctx ? ctx->waited : 0.0; }
 /* A consumer with nothing to do leaves the core to others after a
  * millisecond: a viewer may share it with a rank of the simulation. MPI may take
  * in one message per look, and the notice of a frame can be behind the data of
@@ -152,11 +154,11 @@ MPI_Datatype ctco_mpi_type(int dtype)
 { return dtype==COTOCOA_FLOAT64 ? MPI_DOUBLE : (dtype==COTOCOA_FLOAT32 ? MPI_FLOAT : MPI_INT32_T); }
 void ctco_wait_request(MPI_Request *request,const char *operation)
 {
-    int done=0; double started=MPI_Wtime();
-    for(;;) {
-        MPI_Test(request,&done,MPI_STATUS_IGNORE);
-        if(done) return;
-        ctco_guard(operation,started);
+    int done=0; MPI_Test(request,&done,MPI_STATUS_IGNORE);
+    if(done) return;
+    for(double started=MPI_Wtime();;) {
+        ctco_guard(operation,started); MPI_Test(request,&done,MPI_STATUS_IGNORE);
+        if(done) { ctco_waited(started); return; }
     }
 }
 static cotocoa_array_view make_view(const void *data,int dtype,int ndim,const int64_t *shape,int order)
@@ -263,6 +265,26 @@ static void find_layout(cotocoa_context *ctx,const char *name)
     }
     free(all);
 }
+/* The first exchange of the job, and the only one that other programs may never come to: one of them may have ended after
+ * it started MPI. Only a rank that has the plan knows how long to wait for them. */
+#define PATIENCE 600.0
+static void meet(cotocoa_context *ctx,const char *plan,int *values,int count)
+{
+    const char *path=getenv("COTOCOA_PLAN"); char *text=ctx->world_rank==0 && path && *path ? read_plan(path) : NULL;
+    const char *known=text ? text : plan; double limit=0; int done=0; MPI_Request request;
+    if(known && *known) {
+        ctco_plan p; cotocoa_error reason;
+        limit=PATIENCE;
+        if(!ctco_plan_parse(known,&p,&reason)) { if(p.timeout>0) limit=p.timeout; ctco_plan_free(&p); }
+    }
+    free(text);
+    MPI_Iallreduce(MPI_IN_PLACE,values,count,MPI_INT,MPI_MAX,MPI_COMM_WORLD,&request);
+    for(MPI_Test(&request,&done,MPI_STATUS_IGNORE);!done;MPI_Test(&request,&done,MPI_STATUS_IGNORE)) {
+        if(limit<=0 || MPI_Wtime()-ctx->started<limit) continue;
+        if(ctx->world_rank) sleep(2);       /* one report is enough */
+        ctco_fatal(ctx,"timeout waiting for the other programs of the job to open a context; limit=%.6g seconds",limit);
+    }
+}
 int cotocoa_open(const char *name,const char *plan,cotocoa_context **out,cotocoa_error *error)
 {
     if(!out || !name) return ctco_fail(error,COTOCOA_INVALID,"open requires a program name and an output");
@@ -278,10 +300,11 @@ int cotocoa_open(const char *name,const char *plan,cotocoa_context **out,cotocoa
     MPI_Comm_rank(MPI_COMM_WORLD,&ctx->world_rank); MPI_Comm_size(MPI_COMM_WORLD,&ctx->world_size);
     ctx->started=MPI_Wtime();
     uint32_t endian=1;
-    int abi[5]={PROTOCOL,(int)sizeof(ctco_notice),(int)sizeof(size_t),*(unsigned char *)&endian,(int)sizeof(MPI_Aint)},low[5],high[5];
-    MPI_Allreduce(abi,low,5,MPI_INT,MPI_MIN,MPI_COMM_WORLD);
-    MPI_Allreduce(abi,high,5,MPI_INT,MPI_MAX,MPI_COMM_WORLD);
-    if(memcmp(low,high,sizeof(low))) reject(ctx,"the programs of this job use different versions of CoToCoA or different data formats");
+    int abi[5]={PROTOCOL,(int)sizeof(ctco_notice),(int)sizeof(size_t),*(unsigned char *)&endian,(int)sizeof(MPI_Aint)},bounds[10],differs=0;
+    for(int i=0;i<5;++i) { bounds[i]=abi[i]; bounds[5+i]=-abi[i]; }
+    meet(ctx,plan,bounds,10);
+    for(int i=0;i<5;++i) differs|=bounds[i]!=-bounds[5+i];
+    if(differs) reject(ctx,"the programs of this job use different versions of CoToCoA or different data formats");
     char *text=share_plan(ctx,plan); cotocoa_error reason={0};
     if(ctco_plan_parse(text,&ctx->plan,&reason)) reject(ctx,"%s",reason.message);
     free(text);
@@ -447,17 +470,19 @@ static void pump(cotocoa_context *ctx)
 }
 int ctco_next_slot(cotocoa_context *ctx,int index)
 {
-    ctco_route *r=&ctx->routes[index]; int slot=r->next_slot; double started=MPI_Wtime();
+    ctco_route *r=&ctx->routes[index]; int slot=r->next_slot;
     r->next_slot=(slot+1)%ctx->plan.connections[index].slots;
-    while(!ctco_slot_free(ctx,&r->slots[slot])) { pump(ctx); ctco_guard("consumer",started); }
-    return slot;
+    if(ctco_slot_free(ctx,&r->slots[slot])) return slot;
+    double started=MPI_Wtime();
+    do { pump(ctx); ctco_guard("consumer",started); } while(!ctco_slot_free(ctx,&r->slots[slot]));
+    ctco_waited(started); return slot;
 }
 static int any_slot(cotocoa_context *ctx,int index)
 {
     double started=MPI_Wtime();
-    for(;;) {
+    for(int waited=0;;waited=1) {
         for(int s=0;s<ctx->plan.connections[index].slots;++s)
-            if(ctco_slot_free(ctx,&ctx->routes[index].slots[s])) return s;
+            if(ctco_slot_free(ctx,&ctx->routes[index].slots[s])) { if(waited) ctco_waited(started); return s; }
         pump(ctx); ctco_guard("worker",started);
     }
 }
@@ -582,6 +607,7 @@ int cotocoa_ticket_wait(cotocoa_ticket *t,cotocoa_error *error)
     if(!t) return ctco_fail(error,COTOCOA_INVALID,"wait requires a ticket");
     double started=MPI_Wtime();
     for(ticket_update(t);!t->completed && t->context;ticket_update(t)) ctco_guard("ticket-completion",started);
+    ctco_waited(started);
     return COTOCOA_OK;
 }
 void cotocoa_ticket_retain(cotocoa_ticket *t) { if(t) ++t->references; }
@@ -605,6 +631,7 @@ int cotocoa_flush(cotocoa_context *ctx,cotocoa_error *error)
             for(int s=0;s<ctx->plan.connections[i].slots;++s) busy|=!ctco_slot_free(ctx,&ctx->routes[i].slots[s]);
         if(busy) ctco_guard("flush",started);
     }
+    ctco_waited(started);
     return COTOCOA_OK;
 }
 
@@ -642,9 +669,8 @@ static int receive_impl(cotocoa_context *ctx,const char *name,int kind,cotocoa_m
     }
     if(ctx->ended) return COTOCOA_END;
     ctco_status(ctx,"receive",NULL,0);
-    ctco_notice n; int sender=-1;
+    ctco_notice n; int sender=-1; double started=MPI_Wtime();
     if(ctx->rank==0) {
-        double started=MPI_Wtime();
         for(;;) {
             int there=0; MPI_Status status;
             MPI_Iprobe(MPI_ANY_SOURCE,TAG_NOTICE,ctx->data_comm,&there,&status);
@@ -654,7 +680,7 @@ static int receive_impl(cotocoa_context *ctx,const char *name,int kind,cotocoa_m
             if(n.connection>=0 || !--ctx->byes) break;
         }
     }
-    MPI_Bcast(&n,(int)sizeof(n),MPI_BYTE,0,ctx->comm);
+    MPI_Bcast(&n,(int)sizeof(n),MPI_BYTE,0,ctx->comm); ctco_waited(started);
     if(n.connection<0) { ctx->ended=1; return COTOCOA_END; }
     ctco_connection *c=&ctx->plan.connections[n.connection]; ctco_route *r=&ctx->routes[n.connection];
     ctco_program *a=&ctx->plan.programs[c->producer];

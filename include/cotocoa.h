@@ -100,6 +100,8 @@ int cotocoa_open(const char *name, const char *plan,
 int cotocoa_close(cotocoa_context *ctx, cotocoa_error *error);
 MPI_Comm cotocoa_comm(const cotocoa_context *ctx);
 MPI_Fint cotocoa_comm_f(const cotocoa_context *ctx);
+/* Seconds that this process has waited for others in the calls of this context. */
+double cotocoa_waited(const cotocoa_context *ctx);
 void cotocoa_abort(cotocoa_context *ctx, const cotocoa_error *error);
 
 /* Before MPI_Init: one executable can start the other programs of its job. A process

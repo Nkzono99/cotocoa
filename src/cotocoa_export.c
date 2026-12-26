@@ -495,9 +495,9 @@ static int activate(cotocoa_context *ctx,export *e,int64_t step)
 static void wait_share(cotocoa_context *ctx,export *e,ctco_slot *s)
 {
     double started=MPI_Wtime();
-    for(int gone=0;;) {
+    for(int gone=0,waited=0;;waited=1) {
         MPI_Test(&s->requests[0],&gone,MPI_STATUS_IGNORE);
-        if(gone && (!shares_memory(ctx,e) || !s->buffer || ctco_mark_gone(s->buffer))) return;
+        if(gone && (!shares_memory(ctx,e) || !s->buffer || ctco_mark_gone(s->buffer))) { if(waited) ctco_waited(started); return; }
         int there; MPI_Iprobe(MPI_ANY_SOURCE,TAG_DONE,ctx->data_comm,&there,MPI_STATUS_IGNORE);     /* lets MPI work */
         progress(ctx); ctco_guard("payload",started);
     }

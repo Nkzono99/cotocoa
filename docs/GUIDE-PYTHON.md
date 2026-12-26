@@ -260,6 +260,7 @@ ctx.send("samples", field, step=10)
 | `Context(name, *, config=None)` | Contextを作る。`with` で開閉する |
 | `ctx.open()`・`ctx.close()` | `with` を使わずに開閉する |
 | `ctx.comm` | 自分のプログラム（Taskの受信側では自分のグループ）のコミュニケータ |
+| `ctx.waited()` | このContextの呼び出しの中で、相手を待った時間の合計（秒） |
 | `ctx.receive(name=None)` | メッセージを受け取るイテレータ |
 | `ctx.tasks(operation=None)` | [Task](TASKS.md)を受け取るイテレータ。引数は自分の受信ポート名 |
 | `ctx.define(port, global_shape, *, offset, shape, dtype, axes, units, time_unit)` | 格子の量を登録する |

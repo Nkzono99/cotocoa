@@ -406,6 +406,7 @@ cotocoa_message_release(message);
 | --- | --- |
 | `cotocoa_open`・`cotocoa_close` | Contextを開く・閉じる |
 | `cotocoa_comm`・`cotocoa_comm_f` | 自分のプログラム（Taskの受信側では自分のグループ）のコミュニケータ。後者はFortranへ渡す整数 |
+| `cotocoa_waited` | このContextの呼び出しの中で、相手を待った時間の合計（秒） |
 | `cotocoa_abort` | エラーを表示してジョブ全体を中断する |
 | `cotocoa_define_grid` | 格子の量を登録する |
 | `cotocoa_wants` | このステップにその量が要るか |

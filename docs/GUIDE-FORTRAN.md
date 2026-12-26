@@ -380,6 +380,7 @@ end if
 | `ctx%open(name [, plan] [, status])` | Contextを開く。`plan` は、[プログラムが設定を持つ](RUNNING.md#プログラムが設定を持つ)ときに渡す |
 | `ctx%close([status])` | Contextを閉じる。送信側では、渡したものの完了を待つ |
 | `ctx%comm()` | 自分のプログラム（Taskの受信側では自分のグループ）のコミュニケータ |
+| `ctx%waited()` | このContextの呼び出しの中で、相手を待った時間の合計（秒） |
 | `ctx%define(name, global_shape, offset, shape [, dtype] [, axes] [, units] [, time_unit] [, status])` | 格子の量を登録する |
 | `ctx%wants(name, step [, status])` | このステップにその量が要るか |
 | `ctx%needed(name, offset, shape [, status])` | `publish` が読む範囲。`offset` と `shape` は3要素で、要る点が無ければ `shape` が0 |

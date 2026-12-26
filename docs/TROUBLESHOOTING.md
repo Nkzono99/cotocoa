@@ -166,6 +166,8 @@ Contextから得られるコミュニケータに置き換えてください
 Contextを開く処理は、ジョブ内の全プロセスが揃って行います。
 設定ファイルに書いたプログラムのうち1つでもContextを開かないと、ほかの全プログラムが開く処理の中で待ち続けます。
 Contextを開く前に長い初期化処理をしている場合も、その間ほかのプログラムは待つことになります。
+600秒（`timeout_seconds` を書いたときはその秒数）待っても揃わなければ、
+`timeout waiting for the other programs of the job to open a context` と表示して、ジョブを中断します。
 
 ### 原因が分からないとき
 
