@@ -434,8 +434,15 @@ static void send_frame(cotocoa_context *ctx,export *e,const port *q)
     for(int d=0;d<3;++d) n->shape[d]=n->global_shape[d]=e->out_shape[d];
     ctco_send_notice(ctx,e->connection,s,ctco_consumer_rank(ctx,e->connection));
 }
-/* NaN by its bits: a compiler may take v!=v for false. */
-static inline int is_nan(double v) { uint64_t b; memcpy(&b,&v,8); return (b&INT64_MAX)>UINT64_C(0x7ff0000000000000); }
+/* Negative for a NaN, by its bits: a compiler may take v!=v for false. Loops over this become vector instructions,
+ * with some compilers only if the element is read as an integer in place. */
+#if defined(__GNUC__)
+typedef int64_t __attribute__((may_alias)) bits_in_place;
+static inline int64_t nan_sign(const double *v) { return INT64_C(0x7ff0000000000000)-(*(const bits_in_place *)v&INT64_MAX); }
+#else
+static inline int64_t nan_sign(const double *v) { int64_t b; memcpy(&b,v,8); return INT64_C(0x7ff0000000000000)-(b&INT64_MAX); }
+#endif
+static inline int is_nan(double v) { return nan_sign(&v)<0; }
 static double neutral(int op) { return op==CTCO_SUM ? 0 : (op==CTCO_MIN ? INFINITY : -INFINITY); }
 /* The value of the trigger is known: send the packed frame or forget it. A NaN meets every condition, so that a run
  * that goes wrong does not go unnoticed. */
@@ -648,14 +655,10 @@ static void fold_line(double *to,int into,int op,const char *from,int dtype,int6
             else if(op==CTCO_MIN) for(int64_t i=0;i<m;++i) a[i]=line[i]<a[i] || is_nan(line[i]) ? line[i] : a[i];
             else for(int64_t i=0;i<m;++i) a[i]=line[i]>a[i] || is_nan(line[i]) ? line[i] : a[i];
         } else {
-            double v=*to; int64_t bad=0,bits[BLOCK];
+            double v=*to; int64_t bad=0;
             if(op==CTCO_SUM) for(int64_t i=0;i<m;++i) v+=line[i];
-            else if(op==CTCO_MIN) for(int64_t i=0;i<m;++i) v=line[i]<v ? line[i] : v;
-            else for(int64_t i=0;i<m;++i) v=line[i]>v ? line[i] : v;
-            if(op!=CTCO_SUM) {      /* A NaN makes `bad` negative; compilers turn this form into vector instructions. */
-                memcpy(bits,line,(size_t)m*sizeof(double));
-                for(int64_t i=0;i<m;++i) bad|=INT64_C(0x7ff0000000000000)-(bits[i]&INT64_MAX);
-            }
+            else if(op==CTCO_MIN) for(int64_t i=0;i<m;++i) { v=line[i]<v ? line[i] : v; bad|=nan_sign(&line[i]); }
+            else for(int64_t i=0;i<m;++i) { v=line[i]>v ? line[i] : v; bad|=nan_sign(&line[i]); }
             *to=bad<0 ? NAN : v;
             if(bad<0) return;
         }
