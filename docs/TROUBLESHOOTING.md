@@ -9,6 +9,7 @@
 | `cotocoa check` や起動の直後にエラーが出る | [起動できない](#起動できない) |
 | エラーは出ないが、止まったまま進まない | [止まったまま進まない](#止まったまま進まない) |
 | 実行中にエラーメッセージが出て中断される | [実行中のエラーメッセージ](#実行中のエラーメッセージ) |
+| エラーは出ずに終わるが、何も届かない | [何も届かない](#何も届かない) |
 | 動くが、届くのが遅い | [届くのが遅い](#届くのが遅い) |
 | 動くが、届いた値がおかしい | [届いた値がおかしい](#届いた値がおかしい) |
 
@@ -16,10 +17,12 @@ CoToCoAが出すメッセージは、`cotocoa:` で始まります。
 プログラムの実行中に出るものは、次のように、どのプロセスで起きたかが付いています。
 
 ```text
-cotocoa: rank=3 program=analysis: receive: incomplete message or multiple ports/kinds; use receive-any
+cotocoa: rank=2 program=analysis: receive: complete the previous message first
 ```
 
 `rank` はジョブ全体でのプロセス番号、`program` は設定ファイルのプログラム名です。
+プログラムの全プロセスで同じエラーが起きたときは、そのプログラムのrank 0が先に表示します。
+ジョブが止まるまでの間に、ほかのプロセスが同じ内容を続けて表示することもあります。
 
 ## 起動できない
 
@@ -29,56 +32,73 @@ cotocoa: rank=3 program=analysis: receive: incomplete message or multiple ports/
 | --- | --- |
 | `unknown=[...], missing=[...]` | 知らない項目名（`unknown`）や、足りない必須項目（`missing`）がある。綴りを[設定ファイル](CONFIGURATION.md)と照らし合わせる |
 | `duplicate or non-string setting` | 同じ項目を2回書いている |
-| `executable not found`・`command is not executable` | `command` の実行ファイルが見つからない、または実行権限がない。相対パスは設定ファイルのあるディレクトリが基準 |
+| `connection.shape no longer exists`・`unsupported schema` など | 0.3までの書き方。[0.3から移行する](INSTALL.md#03から移行する) |
 | `connection.from must be program.port` | `from`・`to` は `プログラム名.ポート名` の形で書く |
-| `unknown program` | `from`・`to` のプログラム名が `programs` にない |
-| `programs cannot mix producer/consumer roles or form cycles` | 同じプログラムが `from` と `to` の両方に現れている。1つのプログラムは送信側か受信側のどちらか |
-| `every program must be connected` | どの接続にも現れないプログラムが `programs` にある |
-| `global_shape must cover and match the rank of local shape` | `global_shape` の次元数が `shape` と違う、または `shape` より小さい軸がある |
-| `fan-out requires identical stream schemas; task ports have one destination` | 同じ送信ポートから出る接続の `dtype`・`shape` などが揃っていない。またはTaskの送信ポートに宛先が2つある |
+| `unknown program ...` | `from`・`to` のプログラム名が `programs` にない |
+| `a connection joins two different programs` | `from` と `to` が同じプログラムになっている |
+| `a program cannot both send and receive` | 同じプログラムが `from` と `to` の両方に現れている。1つのプログラムは送信側か受信側のどちらか |
+| `programs without a connection` | どの接続にも現れないプログラムが `programs` にある |
+| `duplicate connection name` | 接続の `name` が重なっている |
+| `points cannot be combined with selection, reduce or columns`・`give either points or line` | `points`・`line` と一緒に使えない項目を書いている |
+| `trigger needs either above or below` | `trigger` の `above` と `below` は、どちらか1つだけ書く |
 | `latest requires at least two buffer_slots` | `delivery: latest` の接続で `buffer_slots: 1` にしている |
-| `tasks require delivery: all` | Taskの接続に `delivery: latest` を書いている |
-| `multiple worker groups require task-only incoming connections` | `group_size` で分けた受信側プログラムに、Streamの接続をつないでいる |
+| `tasks deliver every array as it was submitted` | Taskの接続に、`delivery: latest` や取り出しの項目を書いている |
+| `a task port has one destination` | Taskの送信ポートに宛先が2つある |
+| `several groups are for programs that only receive tasks` | `group_size` で分けた受信側プログラムに、Streamの接続をつないでいる |
 
 ### cotocoa runのエラー
 
 | メッセージ | 原因と対処 |
 | --- | --- |
-| `cotocoa-coupler is not executable; build/install it or pass its explicit path` | Couplerが見つからない。[ビルド](INSTALL.md)したか確認する。別の場所へインストールした場合は `PATH` に加えるか、`--coupler` で指定する |
+| `command is not executable` | `command` の実行ファイルが見つからない、または実行権限がない。相対パスは設定ファイルのあるディレクトリが基準 |
+| `cotocoa run needs command and ranks` | プログラムの `command` か `ranks` を省いている。省けるのは[自分で起動する場合](RUNNING.md#cotocoa-runを使わずに起動する)だけ |
 | `--launcher slurm requires an existing Slurm allocation` | Slurmのジョブの外で実行している。ジョブスクリプトの中か、対話ジョブの中で実行する |
 | `run/probe must execute on compute resources, not a KUDPC login/transfer node` | KUDPCのログインノードで実行している。計算ノードで実行する |
+| `cotocoa-probe is not executable; build/install it or pass its explicit path` | `probe` で使うプログラムが見つからない。[ビルド](INSTALL.md)したか確認する。別の場所へインストールした場合は `PATH` に加えるか、`--probe` で指定する |
 | `cannot load libcotocoa; build with CMake or set COTOCOA_LIBRARY` | Pythonからライブラリを読み込めない。`build/libcotocoa.so` があるか確認する。別の場所にある場合は環境変数 `COTOCOA_LIBRARY` にパスを設定する |
 
 ### 起動直後のエラー
 
-**`startup mismatch: program=... expected=... ranks=... expected_ranks=... or manifest/library version differs`**
-
-プロセスの並びが設定ファイルと合っていないか、プロセスによってライブラリの版が違っています。次を確認してください。
-
-- コードでContextを開くときの名前が、設定ファイルのプログラム名と一致しているか。
-  `program=` が実際に渡された名前、`expected=` が設定から期待される名前です。
-- `command` に書いたプログラムが、本当にそのプログラム名でContextを開くものか（送信側と受信側の取り違えなど）。
-- `ranks=` と `expected_ranks=` が違う場合は、起動されたプロセス数が設定と合っていません。
-  確保した資源が足りているか確認してください。
-- 名前もプロセス数も合っている場合は、古い版のCoToCoAにリンクされたままのプログラムが混ざっています。
-  CoToCoAを更新したら、`cmake --install` をやり直し、自分のプログラムもビルドし直してください
-  （[インストール](INSTALL.md#cotocoaを更新したとき)）。
-
-**`incompatible native MPI/data ABI across ranks`**
-
-プログラムによって、使っているMPIや環境が違っています。
-CoToCoAのライブラリ、各プログラム、Pythonのmpi4pyが、すべて同じMPIでビルドされているか確認してください。
-
-**`cannot open native manifest`・`invalid or unsupported native manifest`**
+**`no program brought a plan: start the job with ...`**
 
 プログラムを、`cotocoa run` を使わずに単独で起動しています（`mpiexec -n 4 ./simulation` など）。
-Contextを開くプログラムは、相手のプログラムやCouplerと一緒に `cotocoa run` から起動してください。
+Contextを開くプログラムは、相手のプログラムと一緒に `cotocoa run` から起動するか、
+[設定を渡して](RUNNING.md#設定を渡す3つの方法)起動してください。
 連携しない実行も同じプログラムで行いたい場合は、[連携しない実行も残す](GUIDE-FORTRAN.md#連携しない実行も残す)を参照してください。
+
+**`program ... is not in the plan`・`no rank opened as program ...`**
+
+コードでContextを開くときの名前と、設定ファイルのプログラム名が一致していません。
+`command` に書いたプログラムが、本当にそのプログラム名でContextを開くものか確認してください。
+
+**`program ... has N ranks; the plan says M`**
+
+起動されたプロセス数が、設定ファイルの `ranks` と違います。
+確保した資源が足りているか、自分で起動している場合は `-n` の数を確認してください。
+
+**`the ranks of program ... are not consecutive`**
+
+自分で起動していて、1つのプログラムのプロセスが離れて並んでいます。続けて並べてください。
+
+**`the programs of this job use different versions of CoToCoA or different data formats`**
+
+古い版のCoToCoAにリンクされたままのプログラムが混ざっています。
+CoToCoAを更新したら、`cmake --install` をやり直し、自分のプログラムもビルドし直してください
+（[インストール](INSTALL.md#cotocoaを更新したとき)）。
+
+**`cannot read the plan`・`plan line N, "...": ...`**
+
+環境変数 `COTOCOA_PLAN` のファイルが読めないか、プログラムが渡したplanのN行目に誤りがあります（[planの書式](CONFIGURATION.md#planの書式)）。
+
+**`the programs of this job brought different plans`**
+
+プログラムが渡したplanが、プロセスによって違います。全プロセスで同じテキストにしてください。
 
 **どのプログラムのせいか分からないとき**
 
 `cotocoa probe 設定ファイル --launcher ...` を実行します（[probe](RUNNING.md#mpi環境を確かめるprobe)）。
 `probe` が成功するなら、MPI環境とプロセスの確保は正常で、原因は利用者のプログラムの側にあります。
+使っているMPIが、CoToCoAのライブラリ、各プログラム、Pythonのmpi4pyですべて同じかも確認してください。
 
 ## 止まったまま進まない
 
@@ -93,40 +113,48 @@ cotocoa status /path/to/.cotocoa/runs
 
 | 段階の表示 | そのプロセスの状態 |
 | --- | --- |
-| `ticket-completion` | 送信側が、受信側の完了通知を待っている |
-| `worker-poll` | 受信側が、次のメッセージを待っている（StreamでもTaskでもこの名前） |
-| `sent`・`processing`・`completed`・`open` | CoToCoAの中では待っていない。**利用者のコードを実行している** |
+| `consumer`・`worker`・`flush`・`ticket-completion` | 送信側が、受信側の完了通知を待っている |
+| `receive` | 受信側が、次のメッセージを待っている |
+| `sent`・`processing`・`completed` | CoToCoAの中では待っていない。**利用者のコードを実行している** |
+| `open` | Contextを開いた後、まだ待っていない。`publish` だけの送信側では、順調に進んでいてもこのまま |
 | 記録がない | まだContextを開いていない |
+
+`publish` だけの送信側では、待ち終わった後も `consumer` の表示が残ります。
+本当に待っているかの見分け方は、[各プロセスの状態](RUNNING.md#2行目以降各プロセスの状態)にあります。
 
 送信側と受信側の段階の組み合わせから、原因の見当がつきます。
 
 | 送信側 | 受信側 | 考えられる原因 |
 | --- | --- | --- |
-| `ticket-completion` | `processing` | 受信側がメッセージを処理している。処理が長いか、完了通知（`complete`）を呼んでいない |
-| `ticket-completion` | `completed`・`open` | 受信側が次の受信を呼んでいない。複数プロセスの受信側で、一部のプロセスしか受信を呼んでいない場合もこうなる |
-| `sent`・`open` | `worker-poll` | 送信側が利用者のコードの中にいる。計算が長いか、`MPI_COMM_WORLD` を使った通信で止まっている |
-| 一部が `closed` | `worker-poll` | 別の送信側プログラムがまだ動いている。受信の終端は、すべての送信側が終了したときに届く |
+| `consumer`・`flush` | `processing` | 受信側がメッセージを処理している。処理が長いか、完了通知（`complete`）を呼んでいない |
+| `consumer`・`flush` | `completed`・`open` | 受信側が次の受信を呼んでいない。複数プロセスの受信側で、一部のプロセスしか受信を呼んでいない場合もこうなる |
+| `sent`・`open` | `receive` | 送信側が利用者のコードの中にいる。計算が長いか、`MPI_COMM_WORLD` を使った通信で止まっている |
+| `open` | `parts of a frame`・`definition` | 送信側の一部のプロセスが `publish` を呼んでいない。または、[届くのが遅い](#届くのが遅い) |
+| 一部が `closed` | `receive` | 別の送信側プログラムがまだ動いている。受信の終端は、すべての送信側が終了したときに届く |
 | 記録がない | 記録がない | どれかのプログラムがContextを開いていない。全プログラムが開くまで、ほかのプログラムは待つ |
 
 よくある原因を、順に説明します。
 
 ### 受信側が完了通知をしていない
 
-受信したメッセージを完了通知しないと、送信側の送信バッファが空かず、送信側が `send` や `close` で待ち続けます。
+受信したメッセージを完了通知しないと、送信側の送信バッファが空かず、送信側が `publish`・`send`・`close` で待ち続けます。
 
 - Python：`with message:` を使っているか。使わない場合は `message.complete()` を呼んでいるか。
 - Fortran：`call message%complete()` を呼んでいるか。
 - C：`cotocoa_complete` と `cotocoa_message_release` の両方を呼んでいるか。
 
-### 受信側の一部のプロセスしか受信していない
+### 一部のプロセスしか呼んでいない
 
-受信側プログラムを複数プロセスで動かす場合、グループ内の**全プロセス**が、同じ順序で受信と完了通知を呼ぶ必要があります。
+`define`・`wants`・`publish` は、送信側プログラムの**全プロセス**が、同じ順序で呼びます。
+「断面を持つプロセスだけが `publish` する」「rank 0だけが `wants` を呼ぶ」という書き方をすると、止まります。
+
+受信側を複数プロセスで動かす場合も、グループ内の**全プロセス**が、同じ順序で受信と完了通知を呼びます。
 「rank 0だけが受信する」という書き方をすると、全プロセスが揃うのを待って止まります
 （[受信側を複数プロセスで動かす](CONCEPTS.md#受信側を複数プロセスで動かす)）。
 
 ### MPI_COMM_WORLDを使っている
 
-`MPI_COMM_WORLD` には、相手のプログラムやCouplerのプロセスも含まれています。
+`MPI_COMM_WORLD` には、相手のプログラムのプロセスも含まれています。
 自分のプログラムの中で `MPI_COMM_WORLD` を使って `MPI_Barrier`、`MPI_Bcast`、`MPI_Allreduce` などを呼ぶと、
 相手が応じないため、そこで止まります。
 Contextから得られるコミュニケータに置き換えてください
@@ -156,39 +184,60 @@ runtime:
 
 ## 実行中のエラーメッセージ
 
-### 送信側
+### 登録と publish
 
 | メッセージ | 原因と対処 |
 | --- | --- |
-| `no stream output port '...'`・`no task output port '...'` | そのポート名の送信ポートがない。設定ファイルの `from` のポート名と一致しているか。Streamの接続に `submit`、Taskの接続に `send` を使っていないか |
-| `send ...: array type/rank differs from schema` | 配列の型か次元数が、接続の `dtype`・`shape` と違う |
-| `send ...: invalid shape/offset at axis N` | 第N軸（0始まり）で、配列の大きさが `shape` と違う。または `offset + shape` が `global_shape` を超えている。`offset` は0始まり |
-| `port ... requires borrowed input`・`port ... requires snapshot input` | `mode: borrow` の接続に通常の送信を使った。または `mode: snapshot` の接続にborrowを使った（[borrow](BORROW.md)） |
-| `borrowed regions overlap without sharing an existing attachment; wait for the older ticket` | 完了待ちのborrowと、一部だけ重なる範囲をborrowした（[重なる範囲](BORROW.md#重なる範囲を同時にborrowする場合)） |
-| `send requires a native int32/float32/float64 NumPy array with one to three dimensions` | （Python）渡したものがNumPy配列でない、または型が対応外。`int64` の配列やリストは、`np.asarray(x, dtype=...)` で変換する |
-| `send/submit requires a producer Context and port` | 受信側のプログラムで送信しようとした |
+| `program ... does not provide '...'; it provides ...` | 接続の `from` のポート名が、送信側が `define` した名前にない。綴りを確認する |
+| `the trigger watches '...'` を含むもの | `trigger` の `field` の名前が、送信側が `define` した格子にない |
+| `port ... is not defined` | `define` していない名前で `wants` や `publish` を呼んだ |
+| `port ... is defined twice` | 同じ名前を2回登録した |
+| `define every port before the first wants or publish` | 最初の `wants`・`publish` の後に登録した。すべて先に登録する |
+| `the parts of the ranks hold N points, the grid M; give owned points only, without ghost cells` | 担当分の点の数の合計が、格子全体と合わない。担当分に袖領域を含めていないか、`offset` と大きさを確認する |
+| `the owned part does not lie in the grid`・`another rank gave a part outside the grid` | 担当分が格子からはみ出している。`offset` は0始まり |
+| `the grid has no axis '...'; it has ...` | `selection`・`over` などの軸の名前が、`define` の `axes` にない |
+| `selection x [...] is not within the grid points 0 to N` | 選んだ範囲が格子からはみ出している。格子点の番号は0始まり |
+| `has no column '...'; it has ...` | `columns`・`selection` の列の名前が、登録した列にない |
+| `the array does not cover the part of the grid this rank owns` | `publish` に渡した配列が、送る範囲を含んでいない。`offset` が「渡す配列の先頭の要素の位置」になっているか確認する。省略時は0 |
+| `the array differs in type or dimensions from its definition` | 配列の型か次元数が、`define` と違う |
+| `step N was published before` | 同じ量を、同じステップで2回渡した |
+| `a frame has ... elements, more than ...; select a region or a stride` | 1つのフレームが大きすぎる。範囲を絞るか、間隔を空ける |
+| `port ... was defined; use publish for it` | `define` した名前で `send` を呼んだ。登録した量は `publish` で渡す |
+
+### send・submit
+
+| メッセージ | 原因と対処 |
+| --- | --- |
+| `no stream connection takes port '...'`・`no task connection takes port '...'` | そのポート名の接続がない。設定ファイルの `from` のポート名と一致しているか。Streamの接続に `submit`、Taskの接続に `send` を使っていないか |
+| `connection ... extracts data (every, selection, ...), which only publish does` | 取り出しの項目を書いた接続へ、`send` で送った。項目を消すか、`define` と `publish` に替える。以前の設定の `dtype` が残っている場合もこうなる |
+| `the array does not fit into the global shape on dimension N` | 第N軸（1始まり）で、`offset` と配列の大きさの和が `global_shape` を超えている。または `offset` が負。`offset` は0始まり |
+| `the array is empty on dimension N` | 要素が0個の配列を送ろうとした |
+| `needs a native int32/float32/float64 NumPy array with one to three dimensions` | （Python）渡したものがNumPy配列でない、または型が対応外。`int64` の配列やリストは、`np.asarray(x, dtype=...)` で変換する |
+| `send/submit requires the Context of a sending program and a port` | 受信側のプログラムで送信しようとした |
 
 ### 受信側
 
 | メッセージ | 原因と対処 |
 | --- | --- |
-| `receive: incomplete message or multiple ports/kinds; use receive-any` | 次のどれか。(1) 前のメッセージを完了通知する前に次を受信した。(2) 入力ポートが複数あるのに、ポート名を指定して受信した。ポート名を指定しない受信を使う（[複数の配列を受け取る](CONNECTIONS.md#a-複数の配列を同じ相手へ送る)）。(3) Stream の入力がある受信側で `tasks`・`next_task` を使った |
-| `consumer/Coupler must receive end-of-stream before close` | 受信側が、終端まで受信せずにContextを閉じた。受信ループを途中で抜けていないか確認する（[終了のしかた](CONCEPTS.md#終了のしかた)） |
+| `receive: complete the previous message first` | 前のメッセージを完了通知する前に、次を受信した |
+| `receive ...: this program also gets ...; receive any port and look at message.port` | 入力ポートが複数あるのに、ポート名を指定して受信した。ポート名を指定しない受信を使う（[複数の配列を受け取る](CONNECTIONS.md#a-複数の配列を同じ相手へ送る)）。Streamの入力がある受信側で `tasks`・`next_task` を使った場合も、このエラーになる |
+| `a receiving program must receive to the end of the stream before close` | 受信側が、終端まで受信せずにContextを閉じた。受信ループを途中で抜けていないか確認する（[終了のしかた](CONCEPTS.md#終了のしかた)） |
 | `cannot release an incomplete message` | （C）`cotocoa_complete` を呼ばずに `cotocoa_message_release` を呼んだ |
 | `message already completed` | 同じメッセージを2回完了通知した |
-| `receive requires a consumer Context` | 送信側のプログラムで受信しようとした |
-| `copy_to: destination type or rank differs from the message` | （Fortran）`copy_to` に渡した配列の型か次元数が、接続と違う |
+| `receive requires the Context of a receiving program` | 送信側のプログラムで受信しようとした |
+| `copy_to: destination type or rank differs from the message` | （Fortran）`copy_to` に渡した配列の型か次元数が、届いた配列と違う。`selection` で断面にすると次元が1つ減る |
 
 ### Assembler
 
 | メッセージ | 原因と対処 |
 | --- | --- |
-| `requires a reliable stream with valid source metadata` | Taskや `delivery: latest` の接続のメッセージを渡した |
+| `requires a stream that delivers everything` | Taskや `delivery: latest` の接続のメッセージを渡した |
+| `a published frame is already whole` | `publish` で渡した配列は、すでに1つにまとまっている。Assemblerは要らない |
 | `pending step capacity exceeded; finish older frames first` | 送信プロセス間で送信済みステップのずれが大きい（[max_pending_steps](ASSEMBLY.md#max_pending_steps)） |
-| `invalid shape/offset or frame exceeds max_frame_bytes` | 全体配列が `max_frame_bytes` より大きい |
+| `the frame exceeds max_frame_bytes` | 全体配列が `max_frame_bytes` より大きい |
 | `duplicate or decreasing step from source rank` | 同じ送信プロセスが、同じ `step` を2回送った。または `step` が増えていない |
-| `overlapping shards`・`all sources arrived but global frame has holes` | 同じステップの配列の `offset` が重なっている、またはすき間がある。送信側の `offset` を確認する |
-| `shards of a step have different times` | 同じステップなのに、プロセスによって `time` が違う |
+| `overlapping shards`・`all sources arrived but the global frame has holes` | 同じステップの配列の `offset` が重なっている、またはすき間がある。送信側の `offset` を確認する |
+| `shards of a step have different times`・`different global shapes` | 同じステップなのに、プロセスによって `time` や `global_shape` が違う |
 | `N unfinished step(s); step S has A/B sources` | 終了時に、揃わないステップが残った。全送信プロセスが同じ回数だけ送っているか確認する |
 
 ### その他
@@ -197,26 +246,42 @@ runtime:
 | --- | --- |
 | `run exceeded timeout_seconds=...`・`timeout waiting for ...` | [時間制限](RUNNING.md#時間制限を設ける)を超えた。止まっている場合は[止まったまま進まない](#止まったまま進まない)を参照。正常に動いているのに出る場合は、`timeout_seconds` を大きくする |
 | `only one Context lifetime is supported per process`・`Context supports one open/close lifetime` | 1つのプロセスでContextを2回開こうとした |
-| `program ... failed: ...`・`processing ... failed: ...` | （Python）`with` ブロックの中で例外が発生した。続くメッセージが元の例外の内容 |
+| `exec: MPI has already been initialized` | `ctca_exec`・`cotocoa_exec` は、MPIの初期化より前に呼ぶ |
+| `program ... failed: ...`・`processing ... failed: ...` | （Python）`with` ブロックの中で例外が発生した。続くメッセージが元の例外の内容。発生した行は、その前に表示されるトレースバックで分かる |
+
+## 何も届かない
+
+受信側の `receive` が、1件も返さずに終わる場合です。
+
+- **ポート名の綴り。** 接続の `from` のポート名が、送信側が `define` した名前と違うと、何も届きません。
+  `every` などの取り出しの項目を書いた接続では `does not provide` のエラーになりますが、
+  `from` と `to` だけの接続ではエラーになりません。`every: 1` を書き足すと、名前の間違いを確かめられます。
+- **ステップの範囲。** `start`・`stop`・`every` に当てはまるステップを、`wants`・`publish` に渡しているか。
+  `start` の既定値は0なので、負のステップは取り出されません。
+- **`trigger` の条件。** 一度も成り立っていないかもしれません。判定に使う量も、同じステップで `publish` しているか確認してください。
 
 ## 届くのが遅い
 
-[borrow](BORROW.md)で送った配列は、送信側と受信側が同じノードで動いている場合、
-送信側のプロセスがMPIの処理をしている間しか読み取れません
-（[受信側が読み取れるタイミング](BORROW.md#受信側が読み取れるタイミング)）。
-送信側が、完了を待たずにMPIを呼ばない長い計算をしていると、その間は受信側に届きません。エラーではありません。
+大きな配列の転送は、送信側のプロセスがMPIを呼んでいる間にだけ進むことがあります
+（[届くまでの時間](CONCEPTS.md#届くまでの時間)）。
+送信側が、MPIを呼ばない長い計算をしていると、その間は受信側に届きません。エラーではなく、値も失われません。
 
-通常の送信（snapshot）には、この制限はありません。
+- 次のどれかで早く届くようになります：取り出す範囲を絞る、`dtype: float32` にする、計算の途中でMPIの関数
+  （自分のコミュニケータでの `MPI_Iprobe` など）をときどき呼ぶ。
+- 境目の大きさは、MPIの実装の設定で変えられることがあります。
+
+`trigger` を使った接続では、条件が成り立ったフレームも、次の `wants`・`publish` までは送られません。
 
 ## 届いた値がおかしい
 
 | 症状 | 確認すること |
 | --- | --- |
-| 軸が入れ替わったように見える | 形状を言語に合わせて逆順にしていないか。軸の順序は全言語で共通（[軸の順序](CONCEPTS.md#軸の順序はどの言語でも同じ)） |
+| 軸が入れ替わったように見える | 形を言語に合わせて逆順にしていないか。軸の順序は全言語で共通（[軸の順序](CONCEPTS.md#軸の順序はどの言語でも同じ)）。画像にするときは転置が要ることが多い |
+| 1点ずつずれている | `define` と `publish` の `offset` は、Fortranでも0始まり。袖ごと渡すときは、担当分の先頭から袖の幅を引く |
 | （Cの受信側）値の位置がずれる | 受信した配列を、Cの多次元配列にキャストして読んでいないか。`strides` を使って読む（[配列を読む](GUIDE-C.md#配列を読む)） |
-| 全体領域の一部しか届かない | 領域分割された配列は、プロセスごとに別々に届く。まとめるには[Assembler](ASSEMBLY.md)を使う |
-| `offset` が1ずれている | `offset` はFortranでも0始まり |
-| ステップが飛ぶ | 接続が `delivery: latest` になっていないか（[受信が追いつかないとき](DELIVERY.md)） |
+| 全体領域の一部しか届かない | `send` で送った配列は、プロセスごとに別々に届く。まとめて受け取るには `publish` を使うか、[Assembler](ASSEMBLY.md)でまとめる |
+| ステップが飛ぶ | 接続に `every` や `delivery: latest` を書いていないか（[受信が追いつかないとき](DELIVERY.md)） |
+| 粒子の番号が、大きい値だけ違う | `message.array` の中の識別列は丸められている。`message.column("id")`（Fortranは `ids()`、Cは `cotocoa_message_ids`）で取り出す |
 | （borrow）途中で書き換わったような値が届く | 完了を待たずに、送った配列を書き換えていないか（[いつ配列を書き換えてよいか](BORROW.md#いつ配列を書き換えてよいか)） |
 | （Python）`message.array` に書き込めない | 受信した配列は読み取り専用。`message.array.copy()` でコピーする |
 
@@ -224,7 +289,7 @@ runtime:
 
 次の情報があると、原因を調べやすくなります。
 
-- 設定ファイルと、`cotocoa check` の出力
+- 設定ファイルと、`cotocoa plan 設定ファイル` の出力
 - `cotocoa status --json 記録ディレクトリ` の出力
 - プログラムの標準エラー出力（`cotocoa:` で始まる行）
 - 使っているMPIとコンパイラの種類・バージョン

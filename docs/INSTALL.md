@@ -6,10 +6,10 @@ CoToCoAは2つの部品でできています。両方を用意すると使える
 
 | 部品 | 中身 | 用意する方法 |
 | --- | --- | --- |
-| ネイティブライブラリ | `libcotocoa.so`、Coupler（`cotocoa-coupler`）、Fortranモジュール | CMakeでビルドする |
+| ネイティブライブラリ | `libcotocoa.so`、Fortranモジュール、確認用プログラム（`cotocoa-probe`） | CMakeでビルドする |
 | Pythonパッケージ | `cotocoa` コマンドと、PythonからCoToCoAを使うためのAPI | `pip` で入れる |
 
-FortranやCだけで連携する場合も、起動に `cotocoa` コマンドを使うため、Pythonパッケージを入れてください。
+FortranやCだけで連携する場合も、設定の確認と起動に `cotocoa` コマンドを使うため、Pythonパッケージを入れてください。
 
 ## 必要なもの
 
@@ -55,12 +55,12 @@ Intel MPIでは `mpiicc`・`mpiifort` です。
 | ファイル | 用途 |
 | --- | --- |
 | `libcotocoa.so` | ライブラリ本体 |
-| `cotocoa-coupler` | 配送を中継するCoupler。`cotocoa run` が自動で起動する |
+| `libcotocoa_fortran.a`・`modules/` | Fortranから使うためのライブラリとモジュールファイル |
 | `cotocoa-probe` | MPI環境の起動確認用プログラム。`cotocoa probe` が使う |
-| `snapshot_fortran`・`snapshot_c` など | [チュートリアル](TUTORIAL.md)で動かすサンプル |
+| `snapshot_fortran`・`snapshot_c`・`task_fortran`・`task_c` | [examples](../examples/snapshot/README.md) のサンプル |
 
 Fortranを使わない場合は、最初の `cmake` に `-DCOTOCOA_ENABLE_FORTRAN=OFF` を加えます。
-この場合はFortranのサンプルが作られないので、チュートリアルではCまたはPythonのサンプルを使ってください。
+この場合は、[チュートリアル](TUTORIAL.md)のFortranのプログラムは動かせません。[C](GUIDE-C.md)か[Python](GUIDE-PYTHON.md)のガイドの例から始めてください。
 
 ## 手順3：Pythonパッケージを入れる
 
@@ -98,11 +98,20 @@ MPICC=mpicc .venv/bin/python -m pip install --force-reinstall --no-cache-dir --n
 次のように表示されれば、コマンドとサンプルの準備ができています。
 
 ```text
-valid: producer -> consumer; 4 ranks including Coupler
+valid: producer -> consumer; 3 ranks
 ```
 
 `check` は設定ファイルを調べるだけで、MPIプログラムは起動しません。ログインノードでも実行できます。
-実際に動かす手順は[チュートリアル](TUTORIAL.md)へ進んでください。
+
+3プロセスを使える場所（Slurmではジョブの中）で、サンプルを動かして確かめます。
+Slurmでは `mpiexec` の代わりに `slurm` を指定します。
+
+```sh
+.venv/bin/cotocoa run examples/snapshot/cotocoa.yaml --launcher mpiexec
+```
+
+`PASS snapshot example` の行が3つ表示されれば、すべて動いています。
+次は、[チュートリアル](TUTORIAL.md)へ進んでください。
 
 ## 自分のプロジェクトから使う
 
@@ -138,14 +147,14 @@ cmake --install build --prefix "$HOME/.local/cotocoa"
 | `include/` | Cのヘッダー（`cotocoa.h`） |
 | `include/cotocoa/` | Fortranのモジュールファイル（`cotocoa.mod`） |
 | `lib/`（環境によっては `lib64/`） | `libcotocoa.so`、`libcotocoa_fortran.a` |
-| `bin/` | `cotocoa-coupler`、`cotocoa-probe` |
+| `bin/` | `cotocoa-probe` |
 
 **CMakeを使う場合**は、次のターゲットにリンクします。
 
 | 言語 | `CMakeLists.txt` に書く内容 | リンクするターゲット |
 | --- | --- | --- |
-| C | `find_package(cotocoa 0.3 REQUIRED)` | `cotocoa::cotocoa` |
-| Fortran | `find_package(cotocoa 0.3 REQUIRED COMPONENTS Fortran)` | `cotocoa::cotocoa_fortran` |
+| C | `find_package(cotocoa 0.4 REQUIRED)` | `cotocoa::cotocoa` |
+| Fortran | `find_package(cotocoa 0.4 REQUIRED COMPONENTS Fortran)` | `cotocoa::cotocoa_fortran` |
 
 自分のプロジェクトの `cmake` 実行時に `-DCMAKE_PREFIX_PATH="$HOME/.local/cotocoa"` を渡すと、
 インストールしたCoToCoAが見つかります。
@@ -174,7 +183,7 @@ Fortranのモジュールファイル（`.mod`）はコンパイラごとに形�
 
 ### リポジトリのbuild/を使えない場合
 
-`cotocoa` コマンドとPython APIは、Couplerとライブラリを、リポジトリの `build/` から自動で見つけます。
+`cotocoa` コマンドとPython APIは、ライブラリと `cotocoa-probe` を、リポジトリの `build/` から自動で見つけます。
 リポジトリの `build/` を消した場合や、`pip install -e .` ではなく通常の `pip install .` で入れた場合は、
 インストール先を環境変数で知らせてください。
 
@@ -185,7 +194,7 @@ export COTOCOA_LIBRARY="$HOME/.local/cotocoa/lib/libcotocoa.so"
 
 | 環境変数 | 何のために必要か |
 | --- | --- |
-| `PATH` | `cotocoa` コマンドが `cotocoa-coupler` と `cotocoa-probe` を見つけるため |
+| `PATH` | `cotocoa` コマンドが `cotocoa-probe` を見つけるため |
 | `COTOCOA_LIBRARY` | Python APIが `libcotocoa.so` を読み込むため |
 
 インストール先のディレクトリ名が `lib64` の環境では、`COTOCOA_LIBRARY` のパスも `lib64` に合わせてください。
@@ -198,8 +207,45 @@ export COTOCOA_LIBRARY="$HOME/.local/cotocoa/lib/libcotocoa.so"
 2. インストール先を使っている場合は、`cmake --install build --prefix ...`
 3. 自分のCやFortranのプログラムのビルド
 
-1つのジョブに参加する全プログラムとCouplerは、同じ版のライブラリを使う必要があります。
-古い版が混ざっていると、起動時に `startup mismatch` のエラーで止まります。
+1つのジョブに参加する全プログラムは、同じ版のライブラリを使う必要があります。
+古い版が混ざっていると、起動時に `different versions of CoToCoA` のエラーで止まります。
+
+## 0.3から移行する
+
+0.4では、仲介のプロセス（Coupler）がなくなり、設定ファイルから型と形の記述がなくなりました。
+0.3で書いた設定とプログラムは、次の表に従って書き換えてください。
+従来API（`ctca`）を使うプログラムには、変更はありません。
+
+設定ファイル：
+
+| 0.3 | 0.4 |
+| --- | --- |
+| `schema: 1` | 消す（書くなら `2`） |
+| `name`（必須） | 省略できる |
+| `shape`・`global_shape`・`distribution` | 消す。形は、渡す配列や `define` から決まる。全体の大きさを受信側へ伝えたいときは、`send` の引数 `global_shape` で渡す |
+| `dtype` | **消す。** 残すと、[取り出しの項目](CONFIGURATION.md#取り出しの項目)として扱われ、`send` がエラーになる |
+| `mode: snapshot`・`mode: borrow` | 消す。`send` を呼ぶか `borrow` を呼ぶかで決まる |
+
+起動：
+
+| 0.3 | 0.4 |
+| --- | --- |
+| 必要なプロセス数は `ranks` の合計 + 1 | `ranks` の合計。ジョブの資源指定を1つ減らせる |
+| `cotocoa run ... --coupler パス` | `--coupler` を消す |
+| `cotocoa plan ... --output cotocoa.manifest`、`COTOCOA_MANIFEST` | `cotocoa plan ... --output cotocoa.plan`、`COTOCOA_PLAN` |
+| 自分で起動するときに `cotocoa-coupler` を並べる | 並べない。プログラムの順序も自由 |
+
+プログラム：
+
+| 0.3 | 0.4 |
+| --- | --- |
+| C：`cotocoa_open("simulation", "cotocoa.yaml", ...)` | 第2引数を `NULL` にする |
+| Fortran：`ctx%open(name, "cotocoa.yaml")`、Python：`Context(name, config="cotocoa.yaml")` | 名前だけにする |
+| `message.mode`・`message%mode()`、`COTOCOA_SNAPSHOT`・`COTOCOA_BORROW` | なくなった |
+
+`send`・`receive`・`submit`・`borrow` の呼び出しは、そのまま使えます。
+領域分割した配列を受信側で1つにまとめていた場合は、`send` と Assembler の代わりに
+[`define` と `publish`](EXPORT.md) を使うと、まとまった配列が直接届きます。
 
 ## KUDPCでの例
 

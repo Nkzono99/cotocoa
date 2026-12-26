@@ -1,33 +1,26 @@
 # 設定ファイル
 
-[ドキュメント目次](README.md) ｜ 関連：[チュートリアル](TUTORIAL.md)・[起動と実行状態の確認](RUNNING.md)
+[ドキュメント目次](README.md) ｜ 関連：[計算中のデータを取り出す](EXPORT.md)・[起動と実行状態の確認](RUNNING.md)
 
-どのプログラムを、何プロセスで動かし、どうつなぐかを、1つのYAMLファイルに書きます。
+どのプログラムを、何プロセスで動かし、どうつなぎ、何を取り出すかを、1つのYAMLファイルに書きます。
 ファイル名は自由です。このドキュメントでは `cotocoa.yaml` としています。
 
 ## 全体の形
 
 ```yaml
-schema: 1
-
 programs:
   simulation:
     command: ["./simulation"]
     ranks: 2
-  analysis:
-    command: ["./analysis"]
+  viewer:
+    command: ["python", "viewer.py"]
     ranks: 1
 
 connections:
-  - name: potential
-    from: simulation.potential
-    to: analysis.potential
-    dtype: float64
-    shape: [16, 8]
-    global_shape: [32, 8]
-    axes: [x, y]
-    units: V
-    time_unit: s
+  - from: simulation.phi
+    to: viewer.slice
+    every: 10
+    selection: {z: 16}
 
 runtime:
   timeout_seconds: 600
@@ -35,13 +28,13 @@ runtime:
 
 | 部分 | 必須 | 書く内容 |
 | --- | --- | --- |
-| `schema` | 必須 | 設定ファイルの書式の版。`1` と書く |
 | [`programs`](#programs動かすプログラム) | 必須 | 動かすプログラムと、それぞれのプロセス数 |
-| [`connections`](#connectionsプログラム間の接続) | 必須 | プログラム間をつなぐ線と、そこを流れる配列の形式 |
-| [`runtime`](#runtime実行時間の上限) | 省略可 | 実行時間の上限 |
+| [`connections`](#connectionsプログラム間の接続) | 必須 | プログラム間をつなぐ線と、取り出すもの |
+| [`runtime`](#runtime待ち時間の上限) | 省略可 | 待ち時間の上限 |
+| `schema` | 省略可 | 設定ファイルの書式の版。書くなら `2` |
 
 どのプログラムが送信側で、どれが受信側かは、`connections` の `from` と `to` から決まります。
-別に指定する必要はありません。
+配列の型や形は、送信側のプログラムが渡す配列から決まるので、書きません。
 
 書いた設定は、`cotocoa check 設定ファイル` で確認できます。
 知らない項目名や、同じ項目の重複があると、エラーとして報告されます。
@@ -58,11 +51,14 @@ programs:
 | 項目 | 必須 | 意味 |
 | --- | --- | --- |
 | プログラム名 | 必須 | プログラムに付ける名前。コードの中でContextを開くときに、この名前を渡す |
-| `command` | 必須 | 起動するコマンド。実行ファイルと引数を、1つずつリストの要素として書く |
-| `ranks` | 必須 | そのプログラムのMPIプロセス数 |
+| `command` | `cotocoa run` では必須 | 起動するコマンド。実行ファイルと引数を、1つずつリストの要素として書く |
+| `ranks` | `cotocoa run` では必須 | そのプログラムのMPIプロセス数 |
 | `group_size` | 省略可 | [Task](TASKS.md)の受信側を、何プロセスずつのワーカーに分けるか。省略時は `ranks` と同じ（分けない） |
 
 プログラムは2つ以上必要です。
+
+`command` と `ranks` は、[`cotocoa run` を使わずに起動する](RUNNING.md#cotocoa-runを使わずに起動する)ときは省略できます。
+`ranks` を省くと、実際に起動されたプロセス数が使われます。
 
 ### commandの書き方
 
@@ -73,6 +69,7 @@ programs:
 - `python` のように `/` を含まない名前を書くと、環境変数 `PATH` から探します。
 - シェルの機能は使えません。`$HOME`、`~`、`*`、`|`、`>` などは展開されず、そのままの文字として渡されます。
 - 引数は1つずつ区切って書きます。`["./sim -n 10"]` ではなく `["./sim", "-n", "10"]` です。
+  数値の引数も、`"10"` のように引用符を付けます。
 - 環境変数（`OMP_NUM_THREADS` など）は、`cotocoa run` を実行した環境のものが全プログラムに引き継がれます。
 
 入力ファイルを標準入力から読むプログラム（`./sim < input.inp`）や、プログラムごとに環境変数を変えたい場合は、
@@ -93,58 +90,87 @@ programs:
 
 ### 必要なプロセス数
 
-ジョブ全体で必要なMPIプロセス数は、**全プログラムの `ranks` の合計 + 1（Coupler）** です。
-上の例では 2 + 1 + 1 = 4 です。`cotocoa check` の出力にも表示されます。
+ジョブ全体で必要なMPIプロセス数は、**全プログラムの `ranks` の合計**です。
+`cotocoa check` の出力にも表示されます。
 
 ## connections：プログラム間の接続
 
 ```yaml
 connections:
-  - name: potential
-    from: simulation.potential
-    to: analysis.potential
-    dtype: float64
-    shape: [16, 8]
-    global_shape: [32, 8]
-    axes: [x, y]
+  - from: simulation.phi
+    to: viewer.slice
 ```
 
-### 必須の項目
+必須なのは `from` と `to` だけです。
 
-| 項目 | 意味 | 例 |
-| --- | --- | --- |
-| `name` | 接続に付ける名前。ほかの接続と重複させない | `potential` |
-| `from` | 送信側を `プログラム名.ポート名` で書く | `simulation.potential` |
-| `to` | 受信側を `プログラム名.ポート名` で書く | `analysis.potential` |
-| `dtype` | 要素の型。`float64`・`float32`・`int32` のいずれか | `float64` |
-| `shape` | 1プロセスが1回に送る配列の形状。1〜3個の正の整数 | `[16, 8]` |
-| `global_shape` | 全体領域の形状。各軸とも `shape` 以上 | `[32, 8]` |
-| `axes` | 各軸の名前。`shape` と同じ個数で、重複させない | `[x, y]` |
-
-**ポート名**は、プログラムのコードで `send` や `receive` に指定する名前です。
-`from` と `to` のポート名は、同じでも違っていても構いません。
-
-**`name`** は接続そのものの名前で、受信したメッセージの情報（`name`）やエラーメッセージに現れます。
-コードで送受信するときに指定するのは、`name` ではなくポート名です。
-
-**`shape` と `global_shape`** の関係は、[領域分割された配列の送り方](CONCEPTS.md#領域分割された配列の送り方)で説明しています。
-領域分割をしない配列では、2つを同じ値にします。
-`shape` は送信側の全プロセスで共通で、実行中に変えることはできません。
-
-### 省略できる項目
+### つなぎ方の項目
 
 | 項目 | 既定値 | 選べる値 | 説明 |
 | --- | --- | --- | --- |
-| `kind` | `stream` | `stream`・`task` | 接続の種類。[Task](TASKS.md) |
-| `delivery` | `all` | `all`・`latest` | 全件を届けるか、新しい値を優先するか。[受信が追いつかないとき](DELIVERY.md) |
-| `buffer_slots` | `2` | 1〜4094 | 送信バッファのスロット数。[受信が追いつかないとき](DELIVERY.md) |
-| `mode` | `snapshot` | `snapshot`・`borrow` | 送信時に配列をコピーするか。[コピーせずに送る](BORROW.md) |
-| `units` | `"1"` | 文字列 | 値の単位。例：`V` |
-| `time_unit` | `"1"` | 文字列 | `send` で付ける時刻の単位。例：`s` |
-| `distribution` | `shards` | `shards` のみ | 各プロセスの配列を別々に届けることを表す。書く必要はない |
+| `from` | 必須 | `プログラム名.ポート名` | 送信側。ポート名は、`define`・`send`・`submit` に渡す名前 |
+| `to` | 必須 | `プログラム名.ポート名` | 受信側。ポート名は、`receive`・`tasks` に渡す名前で、`message.port` で分かる |
+| `name` | `to` のポート名 | 名前 | 接続の名前。エラーメッセージと `message.name` に現れる。重複させない |
+| `kind` | `stream` | `stream`・`task` | 接続の種類。`submit` で依頼する接続は `task`（[計算をワーカーへ依頼する](TASKS.md)） |
+| `delivery` | `all` | `all`・`latest` | 全件を届けるか、新しい値を優先するか（[受信が追いつかないとき](DELIVERY.md)） |
+| `buffer_slots` | `2` | 1〜4094 | 送信バッファのスロット数（[受信が追いつかないとき](DELIVERY.md#buffer_slotsを増やす)） |
+| `axes` | （下） | 名前のリスト | `send`・`submit` で送る配列の、各軸の名前 |
+| `units` | （下） | 文字列 | 値の単位。例：`V` |
+| `time_unit` | （下） | 文字列 | 時刻の単位。例：`s` |
 
-`units` と `time_unit` は、受信側へ伝える注記です。CoToCoAは単位の換算を行いません。
+`name` を省いた接続のポート名が重なるときは、2つ目から `slice_2` のように番号が付きます。
+
+`axes`・`units`・`time_unit` は、受信側へ伝える注記です。
+
+- `publish` では、`define` で登録したものが届きます。`units` と `time_unit` は、接続に書けばそちらが優先されます。
+  `axes` は接続に書いても使われません。
+- `send`・`submit` では、接続に書いたものが届きます。
+- どちらにも無ければ、単位は `"1"`、`send`・`submit` の軸の名前は `axis_0`・`axis_1`・`axis_2` になります。
+
 無次元を明示するときは、数値の `1` ではなく、引用符を付けた文字列の `"1"` と書きます。
+
+### 取り出しの項目
+
+送信側が `define` と `publish` で渡す量から、何を取り出すかを決めます。
+使い方と例は[設定で選べること](EXPORT.md#設定で選べること)にあります。
+
+| 項目 | 既定値 | 書ける値 | 意味 |
+| --- | --- | --- | --- |
+| `every` | `1` | 1以上の整数 | 何ステップごとか。`start` から数える |
+| `start` | `0` | 整数 | 最初のステップ |
+| `stop` | なし | 整数 | 最後のステップ（含む） |
+| `selection` | 全体 | `{名前: 値}` | 格子では軸の範囲、行の表では列の値の範囲（下の表） |
+| `reduce` | なし | `min`・`max`・`sum`・`mean`、または `{op: 演算, over: [軸, ...]}` | 1つの値、または残りの軸の配列にまとめる |
+| `points` | なし | `[[x, y, z], ...]` | 点の座標（格子点の番号、小数も可）。1〜65,536点 |
+| `line` | なし | `{from: [...], to: [...], count: N}` | 2点を結ぶ線の上の、両端を含む等間隔のN点。Nは2〜65,536 |
+| `columns` | すべての列 | 列の名前のリスト | 行の表の、届ける列と順序 |
+| `sample` | `1` | 1以上の整数 | 行の表を、およそN行に1行へ間引く |
+| `dtype` | 登録した型 | `float64`・`float32` | 届ける型。行の表の既定は `float64` |
+| `trigger` | なし | `{field, reduce, above か below, selection}` | 条件が成り立つときだけ取り出す |
+
+`selection` と、`trigger` の中の `selection` の書き方は次のとおりです。
+
+| 値 | 格子の軸 | 行の表の列 |
+| --- | --- | --- |
+| `v` | その1点。軸は無くなる | 値が `v` に等しい行 |
+| `[low, high]` | `low` から `high` まで（両端を含む） | 値が `low` 以上 `high` 以下の行 |
+| `[low, high, stride]` | `low` から `stride` 点おきに、`high` まで | 使えない |
+| 負の数 | 末尾から数える（`-1` が末尾の点） | そのままの値 |
+
+格子の軸の値は整数で、登録した格子の範囲に収まっている必要があります。
+
+`trigger` の `field` は、同じプログラムが登録した格子のポート名です。`reduce` と、`above`・`below` のどちらか1つは必須です。
+
+数値を指数で書くときは、`1.0e+30` のように小数点と符号を付けてください。
+`1e30` は、YAMLでは文字列として読まれます。
+
+次の組み合わせは、エラーになります。
+
+- `points` と `line` を両方書く。どちらかを、`selection`・`reduce`・`columns` と一緒に書く。
+- `kind: task` の接続に、この表の項目を書く。
+- `send`・`borrow` で送るポートの接続に、この表の項目を書く（`dtype` も含む）。
+- 格子に `columns`・`sample` を、行の表に `reduce`・`points`・`line` を書く。
+
+最初の2つは `cotocoa check` で、あとの2つは実行したときに分かります。
 
 ### 接続を複数書くとき
 
@@ -153,12 +179,11 @@ connections:
 
 - 1つのプログラムは、送信側か受信側のどちらか一方にする。
 - `programs` に書いたプログラムは、すべてどれかの接続に含める。
-- 同じポートから複数の宛先へ送る接続は、`dtype`・`shape`・`global_shape`・`axes`・`units`・`time_unit`・`mode` を揃える。
 - Taskの接続は、1つの送信ポートにつき宛先を1つにし、`delivery` を `all` にする。
 - `delivery: latest` の接続は、`buffer_slots` を2以上にする。
 - `group_size` で複数のワーカーに分けた受信側プログラムには、Taskの接続だけをつなぐ。
 
-## runtime：実行時間の上限
+## runtime：待ち時間の上限
 
 ```yaml
 runtime:
@@ -176,13 +201,61 @@ Slurmのジョブ時間制限とは別のものなので、そちらも設定し
 
 | 項目 | 範囲 |
 | --- | --- |
-| プログラム名・ポート名・接続名・軸名 | 63文字以内。使える文字は英数字・`_`・`-`。先頭は英字か `_` |
-| 使えない名前 | `__coupler__` |
+| プログラム名・ポート名・接続名・軸名・列名 | 63文字以内。使える文字は英数字・`_`・`-`。先頭は英字か `_` |
 | `units`・`time_unit` | 空でない文字列。UTF-8で63バイト以内 |
 | プログラムの数 | 2〜64 |
 | 接続の数 | 1〜256 |
 | 1プログラムの `ranks` | 1〜1,000,000 |
-| 送信側プログラムの `ranks` の合計 | 524,288以下 |
-| `buffer_slots` | 1〜4094。1つの送信側プログラムから出る全接続の合計も4094以下 |
-| 配列1つ（`shape`）の要素数 | 268,435,455以下 |
+| `buffer_slots` | 1〜4094 |
+| 1回に送る配列、1つのフレームの要素数 | 2,147,483,647以下 |
+| 行の表の列数、`filters` の数 | 1〜32（Cの定数 `COTOCOA_MAX_COLUMNS`）。`filters` は0でもよい |
 | 設定ファイルの大きさ | 1 MiB以下 |
+
+## planの書式
+
+**plan** は、設定ファイルと同じ内容を1行に1項目で書いたテキストです。ライブラリは、この形で設定を読みます。
+`cotocoa run` は、YAMLから自動でplanを作ります。
+
+シミュレーションの入力ファイルに設定を持たせたいときは、プログラムがplanを組み立てて、Contextを開くときに渡せます
+（[設定を渡す3つの方法](RUNNING.md#設定を渡す3つの方法)）。
+YAMLから作られるplanは、`cotocoa plan 設定ファイル --output ファイル` で見られます。
+
+```text
+COTOCOA_PLAN 1
+timeout 600
+program simulation
+program viewer
+connection slice
+from simulation phi
+to viewer slice
+every 10
+select z 16
+connection peak
+from simulation phi
+to viewer peak
+reduce max
+```
+
+最初の行は必ず `COTOCOA_PLAN 1` です。続けて `program` の行を並べ、その後に接続を書きます。
+`connection` の行から、次の `connection` の行の前までが、1つの接続の説明です。
+項目の間は空白で区切り、空の行は読み飛ばされます。
+
+| 行 | YAMLの項目 |
+| --- | --- |
+| `timeout 秒数` | `runtime` の `timeout_seconds` |
+| `program 名前 [ranks [group_size]]` | `programs`。`command` は書かない |
+| `connection 名前` | `name`。省略できない |
+| `from プログラム ポート`・`to プログラム ポート` | `from`・`to`。`.` ではなく空白で区切る |
+| `task` | `kind: task` |
+| `latest` | `delivery: latest` |
+| `slots N` | `buffer_slots` |
+| `axes 名前 ...`・`units 文字列`・`time_unit 文字列` | 同じ名前の項目 |
+| `every N`・`start N`・`stop N`・`sample N` | 同じ名前の項目 |
+| `dtype float64`・`dtype float32` | `dtype` |
+| `select 名前 値` | `selection` の1点 |
+| `select 名前 下限 上限 [間隔]` | `selection` の範囲。軸や列ごとに1行 |
+| `reduce 演算 [軸 ...]` | `reduce`。軸は `over` |
+| `point x [y [z]]` | `points` の1点。点の数だけ並べる。`line` はこの形に直して書く |
+| `columns 名前 ...` | `columns` |
+| `trigger ポート 演算 above 値`・`trigger ポート 演算 below 値` | `trigger` |
+| `trigger_select ...` | `trigger` の中の `selection`。書き方は `select` と同じ |

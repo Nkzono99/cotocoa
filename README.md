@@ -3,97 +3,120 @@
 CoToCoA（Code To Code Adapter）は、別々のプログラムとして書かれた計算コードを
 1つのMPIジョブの中でつなぎ、配列を直接受け渡すためのライブラリです。
 
-たとえば、Fortranのシミュレーションが各ステップで計算した電位を、
-ファイルへ書き出さずにPythonの解析プログラムへ渡せます。
+たとえば、Fortranのシミュレーションが計算している温度の断面を、
+ファイルへ書き出さずにPythonへ渡し、計算が進む間に画像にできます。
 つなぐプログラムは、Fortran・C・Pythonのどの組み合わせでも構いません。
+
+## 最小の例
+
+シミュレーションに書くのは、量の登録と、毎ステップの受け渡しだけです。
+
+```fortran
+! 最初に1回：全体の格子と、このプロセスの担当分を登録する
+call ctx%open('simulation')
+call ctx%define('temperature', grid, first, owned, axes=['x', 'y', 'z'])
+
+! 毎ステップ：設定で求められているときだけ渡す
+if (ctx%wants('temperature', step)) then
+  call ctx%publish('temperature', t(:, :, 1:nz), step, offset=first)
+end if
+
+! 最後に1回
+call ctx%close()
+```
+
+何を・いつ・どこを取り出すかは、設定ファイル（YAML）に書きます。
+
+```yaml
+programs:
+  simulation:
+    command: ["./heat"]
+    ranks: 2
+  viewer:
+    command: ["python", "viewer.py"]
+    ranks: 1
+connections:
+  - from: simulation.temperature
+    to: viewer.slice
+    every: 20                # 20ステップに1回
+    selection: {z: 10}       # z = 10 の断面
+  - from: simulation.temperature
+    to: viewer.peak
+    every: 20
+    reduce: max              # 全体の最大値
+```
+
+Pythonの受け手には、2プロセスに分かれていた配列が、1つの断面として届きます。
+
+```python
+import matplotlib.pyplot as plt
+from cotocoa import Context
+
+with Context("viewer") as ctx:
+    for message in ctx.receive():
+        with message:
+            if message.port == "slice":
+                plt.imsave(f"slice_{message.step:04d}.png", message.array.T, origin="lower")
+            else:
+                print(message.step, message.array[0])
+```
+
+起動は1つのコマンドです。
+
+```sh
+cotocoa run cotocoa.yaml --launcher mpiexec
+```
+
+断面の位置や頻度を変えるときも、最大値の代わりに平均を取るときも、
+書き換えるのは設定ファイルだけです。シミュレーションのビルドし直しは要りません。
+この例の全体は[チュートリアル](docs/TUTORIAL.md)にあり、そのまま動かせます。
 
 ## どう動くか
 
 ```text
               one MPI job, started by `cotocoa run`
 
- +--------------------+     +-----------+     +--------------------+
- | simulation         |     | Coupler   |     | analysis           |
- | Fortran, 2 ranks   | --> | 1 rank    | --> | Python, 1 rank     |
- | call ctx%send(...) |     | (bundled) |     | ctx.receive(...)   |
- +--------------------+     +-----------+     +--------------------+
+  simulation (Fortran, 2 ranks)              viewer (Python, 1 rank)
+
+  rank 0  publish("temperature") ---+
+                                    +---->   receive()
+  rank 1  publish("temperature") ---+          "slice": (x, y) at z = 10
+                                               "peak":  one value
+          each rank sends its share
+          of what the settings select
 ```
 
-- 配列を送るプログラムは `send` を、受け取るプログラムは `receive` を呼びます。
-  相手の言語やプロセス数を、コードの中で意識する必要はありません。
-- どのプログラムをつなぐか、それぞれ何プロセスで動かすかは、YAMLの設定ファイルに書きます。
-- 送信側と受信側の間を取り持つCoupler（送信の通知を中継するプロセス）は付属しています。
-  `cotocoa run 設定ファイル` が、すべてのプログラムとCouplerをまとめて起動します。
-
-## コードの例
-
-付属の例 [examples/snapshot](examples/snapshot) からの抜粋です。
-動かせる全体は[チュートリアル](docs/TUTORIAL.md)で説明しています。
-
-送る側（Fortran）：
-
-```fortran
-call ctx%open('producer')
-do step = 1, 10
-  field = real(step + rank, c_double)          ! ここが本来の計算
-  call ctx%send('potential', field, step=int(step, c_int64_t), &
-                offset=[int(rank*3, c_int64_t), 0_c_int64_t, 0_c_int64_t])
-end do
-call ctx%close()
-```
-
-受け取る側（Python）：
-
-```python
-with Context("consumer") as ctx:
-    for message in ctx.receive("potential"):
-        with message:
-            print(message.step, message.source_rank, message.array.mean())
-```
-
-2つをつなぐ設定（YAML）：
-
-```yaml
-programs:
-  producer:
-    command: ["../../build/snapshot_fortran", "producer"]
-    ranks: 2
-  consumer:
-    command: ["../../.venv/bin/python", "python.py", "consumer"]
-    ranks: 1
-connections:
-  - name: potential
-    from: producer.potential
-    to: consumer.potential
-    dtype: float64
-    shape: [3, 5, 7]
-    global_shape: [6, 5, 7]
-    axes: [x, y, z]
-```
+- 各プロセスは、担当分のうち設定で選ばれた部分だけを、受け手へ直接送ります。
+  仲介のプロセスはなく、1つのプロセスに全体を集めることもありません。
+- コードに書くのは、自分のプログラム名と量の名前だけです。
+  相手の言語やプロセス数は、コードには現れません。
+- `publish` は、選ばれた部分をコピーしてから戻ります。受け手の処理を待たずに、次のステップへ進めます。
 
 ## はじめる
 
 1. [インストール](docs/INSTALL.md) — ライブラリをビルドし、`cotocoa` コマンドを使えるようにする
-2. [チュートリアル](docs/TUTORIAL.md) — 付属の例を動かし、設定とコードを読む
-3. [しくみと用語](docs/CONCEPTS.md) — 送受信の流れと、守るべき約束の理由を理解する
+2. [チュートリアル](docs/TUTORIAL.md) — 上の例を動かし、設定を変えて別のものを取り出す
+3. [計算中のデータを取り出す](docs/EXPORT.md) — 自分のシミュレーションに付けるための説明
+4. [しくみと用語](docs/CONCEPTS.md) — 受け渡しの流れと、守るべき約束の理由
 
-そのあとは、使う言語のガイド（[Fortran](docs/GUIDE-FORTRAN.md)・[C](docs/GUIDE-C.md)・[Python](docs/GUIDE-PYTHON.md)）へ進んでください。
+書き方は、使う言語のガイド（[Fortran](docs/GUIDE-FORTRAN.md)・[C](docs/GUIDE-C.md)・[Python](docs/GUIDE-PYTHON.md)）にあります。
 全ページの一覧は[ドキュメント目次](docs/README.md)にあります。
 
 ## できること
 
 | やりたいこと | 読むページ |
 | --- | --- |
-| 計算の各ステップの配列を、別のプログラムへ渡す | [チュートリアル](docs/TUTORIAL.md) |
-| 複数の配列を送る・同じ配列を複数の相手へ送る | [複数の配列・複数の相手とつなぐ](docs/CONNECTIONS.md) |
+| 断面・部分領域・最大値や平均・点や線の上の値を、計算中に取り出す | [計算中のデータを取り出す](docs/EXPORT.md) |
+| 粒子を、条件で選んだり間引いたりして取り出す | [粒子のような行の表](docs/EXPORT.md#粒子のような行の表) |
+| 値がしきい値を超えたときだけ取り出す | [条件が成り立ったとき](docs/EXPORT.md#条件が成り立ったときtrigger) |
+| 受け手が遅いとき、シミュレーションを待たせずに新しい値を渡す | [受信が追いつかないとき](docs/DELIVERY.md) |
+| 各プロセスの配列を、そのまま別々に送る | [しくみと用語](docs/CONCEPTS.md#3つの渡し方) |
 | 独立した計算を、空いているワーカーへ割り振る | [計算をワーカーへ依頼する](docs/TASKS.md) |
-| 受信側が遅いとき、古い値を飛ばして新しい値を届ける | [受信が追いつかないとき](docs/DELIVERY.md) |
-| 大きな配列を、送信時にコピーせずに送る | [コピーせずに送る](docs/BORROW.md) |
-| 領域分割された配列を、受信側で1つにまとめる | [分割された配列をまとめる](docs/ASSEMBLY.md) |
+| 複数の量・複数の相手とつなぐ | [複数の配列・複数の相手とつなぐ](docs/CONNECTIONS.md) |
 | Slurmで起動する・止まった原因を調べる | [起動と実行状態の確認](docs/RUNNING.md)・[困ったとき](docs/TROUBLESHOOTING.md) |
 
-送れるのは `int32`・`float32`・`float64` の1〜3次元配列で、型と形状は接続ごとに固定です。
-データの流れは送信側から受信側への一方向で、同じプログラムが送信と受信を兼ねることはできません。
+扱えるのは、`int32`・`float32`・`float64` の1〜3次元配列と、行の表（粒子など）です。
+データの流れは送信側から受信側への一方向で、1つのプログラムが送信と受信を兼ねることはできません。
 対応していないことの一覧は[しくみと用語](docs/CONCEPTS.md#できないこと)にあります。
 
 ## 従来のCoToCoA APIを使っている方へ
@@ -105,6 +128,8 @@ Pythonの `ctca4py`）も、そのまま使えます。
 このドキュメントで単に「CoToCoA」と書くときは、上で紹介した新しいAPI
 （`cotocoa.h`、Fortranの `cotocoa` モジュール、Pythonの `cotocoa` パッケージ）を指します。
 従来APIと区別する必要があるときは「高水準API」と呼びます。
+
+高水準APIの0.3を使っていた方は、[0.3から移行する](docs/INSTALL.md#03から移行する)を見てください。
 
 ## このリポジトリについて
 

@@ -1,331 +1,312 @@
-# チュートリアル：最初の連携を動かす
+# チュートリアル：計算中の断面を画像にする
 
-[ドキュメント目次](README.md) ｜ 前：[インストール](INSTALL.md) ｜ 次：[しくみと用語](CONCEPTS.md)
+[ドキュメント目次](README.md) ｜ 前：[インストール](INSTALL.md) ｜ 次：[計算中のデータを取り出す](EXPORT.md)
 
-付属の例を動かしながら、CoToCoAで連携するときに書くものを一通り見ていきます。
+小さな熱伝導のシミュレーションに、計算中の可視化を付けます。
 読み終えると、次のことが分かります。
 
+- シミュレーションに何を書き足すか
 - 設定ファイル（YAML）に何を書くか
-- 送る側・受け取る側のプログラムに何を書くか
-- どうやって起動し、結果をどう確認するか
-- 片方のプログラムを別の言語に替えるにはどうするか
+- Pythonの受け手をどう書くか
+- 設定だけを変えて、別のものを取り出すにはどうするか
 
-[インストール](INSTALL.md)を終え、リポジトリの直下に `build/` と `.venv/` がある状態から始めます。
-コマンドはすべてリポジトリの直下で実行します。
+[インストール](INSTALL.md)を終え、CoToCoAのリポジトリの直下に `build/` と `.venv/` がある状態から始めます。
 
 ## この例で動かすもの
 
-2プロセスで動く送信側プログラムが、電位に見立てた3次元配列を10ステップ分送ります。
-1プロセスの受信側プログラムが、届いた配列の平均値を表示します。
+2プロセスで動くシミュレーションが、60×40×20 の格子の温度を計算します。
+領域はz方向に2分割され、各プロセスが10層ずつ持っています。
+1プロセスの受け手が、20ステップごとに断面の画像を書き、最大値を表示します。
 
 ```text
-                  one MPI job (4 processes)
+                    one MPI job (3 processes)
 
-  producer rank 0 ---+
-  field(3,5,7)       |      +---------+
-  x = 0..2           +----> | Coupler | ----> consumer rank 0
-                     |      +---------+       print the mean of
-  producer rank 1 ---+                        each received array
-  field(3,5,7)
-  x = 3..5
+  simulation rank 0  (z =  0.. 9) ---+
+                                     +---->  viewer rank 0
+  simulation rank 1  (z = 10..19) ---+         slice_0020.png, slice_0040.png, ...
+                                               the maximum of the whole grid
 ```
 
-送信側は領域をx方向に2分割していて、各プロセスが自分の担当分（3×5×7）を送ります。
-全体の領域は6×5×7です。
+作業用のディレクトリを作り、これから説明する3つのファイルを置きます。
 
-送信側と受信側のほかに、配送を中継する **Coupler** が1プロセス動きます。
-Couplerは付属のプログラムで、自分で書く必要はありません。
-Couplerが中継するのは「送信があった」という通知だけで、配列そのものは送信側から受信側へ直接渡ります。
-この例で必要なMPIプロセスは、2 + 1 + 1 = **4** です。
+```text
+my_heat/
+  heat.f90        <- シミュレーション
+  viewer.py       <- 受け手
+  cotocoa.yaml    <- 設定
+```
 
-## 1. 設定ファイルを読む
+## 1. シミュレーション（heat.f90）
 
-[examples/snapshot/cotocoa.yaml](../examples/snapshot/cotocoa.yaml) が、この連携の設定です。
+`!>>` の付いた行が、CoToCoAのために書き足す部分です。
+ほかは、領域分割をした普通のMPIプログラムです。
+
+```fortran
+program heat
+  use iso_c_binding, only: c_double, c_int64_t
+  use mpi
+  use cotocoa                                              !>>
+  implicit none
+  integer, parameter :: nx = 60, ny = 40, nz = 10          ! 1プロセスの担当分
+  type(ctca_context) :: ctx                                !>>
+  integer(c_int64_t) :: step, grid(3), first(3), owned(3)  !>>
+  real(c_double) :: t(nx, ny, 0:nz+1)                      ! 温度。zの両端に袖領域が1層ずつある
+  integer :: comm, rank, ranks, below, above, ierr, k
+
+  call ctx%open('simulation')                              !>>
+  comm = ctx%comm()                                        !>> MPI_COMM_WORLD の代わりに使う
+  call MPI_Comm_rank(comm, rank, ierr)
+  call MPI_Comm_size(comm, ranks, ierr)
+  below = merge(rank - 1, MPI_PROC_NULL, rank > 0)
+  above = merge(rank + 1, MPI_PROC_NULL, rank < ranks - 1)
+
+  grid  = [nx, ny, nz*ranks]                               !>> 全体の格子
+  first = [0, 0, nz*rank]                                  !>> 担当分の先頭の格子点（0始まり）
+  owned = [nx, ny, nz]                                     !>> 担当分の大きさ
+  call ctx%define('temperature', grid, first, owned, axes=['x', 'y', 'z'], units='K')  !>>
+
+  t = 0
+  do k = 1, nz                                             ! 中央に熱い塊を置く
+    if (abs(nz*rank + k - 1 - 10) <= 3) t(15:30, 10:20, k) = 100
+  end do
+
+  do step = 1, 200
+    call MPI_Sendrecv(t(:, :, nz), nx*ny, MPI_DOUBLE_PRECISION, above, 0, &
+                      t(:, :, 0), nx*ny, MPI_DOUBLE_PRECISION, below, 0, comm, MPI_STATUS_IGNORE, ierr)
+    call MPI_Sendrecv(t(:, :, 1), nx*ny, MPI_DOUBLE_PRECISION, below, 1, &
+                      t(:, :, nz+1), nx*ny, MPI_DOUBLE_PRECISION, above, 1, comm, MPI_STATUS_IGNORE, ierr)
+    t(2:nx-1, 2:ny-1, 1:nz) = t(2:nx-1, 2:ny-1, 1:nz) + 0.1_c_double * ( &
+        t(1:nx-2, 2:ny-1, 1:nz) + t(3:nx, 2:ny-1, 1:nz) + t(2:nx-1, 1:ny-2, 1:nz) + t(2:nx-1, 3:ny, 1:nz) &
+        + t(2:nx-1, 2:ny-1, 0:nz-1) + t(2:nx-1, 2:ny-1, 2:nz+1) - 6*t(2:nx-1, 2:ny-1, 1:nz))
+
+    if (ctx%wants('temperature', step)) then                         !>>
+      call ctx%publish('temperature', t(:, :, 1:nz), step, offset=first)  !>>
+    end if                                                           !>>
+  end do
+
+  call ctx%close()                                         !>>
+end program heat
+```
+
+書き足したのは、次の4つです。
+
+**開く（open）。** `ctx%open` に自分のプログラム名を渡します。この名前は設定ファイルにも書きます。
+MPIの初期化がまだなら、`ctx%open` が行います。
+以降のMPI通信には、`MPI_COMM_WORLD` の代わりに `ctx%comm()` を使います。
+`MPI_COMM_WORLD` には受け手のプロセスも入っているためです。
+
+**登録する（define）。** 最初に1回、量の名前と、全体の格子、このプロセスの担当分を伝えます。
+担当分の位置は**0始まり**の格子点番号で書き、袖領域は含めません。
+登録した量の名前を **ポート** と呼びます。
+
+**渡す（wants と publish）。** 毎ステップ、まず `wants` で「このステップに、この量が要るか」を尋ねます。
+答えが真のときだけ `publish` で配列を渡します。
+どのステップに何が要るかは設定ファイルで決まるので、コードには書きません。
+
+**閉じる（close）。** 渡したものがすべて受け手で処理されるのを待って、終了します。
+
+## 2. 受け手（viewer.py）
+
+```python
+import matplotlib.pyplot as plt
+from cotocoa import Context
+
+with Context("viewer") as ctx:
+    for message in ctx.receive():
+        with message:
+            if message.port == "slice":
+                plt.imsave(f"slice_{message.step:04d}.png", message.array.T, origin="lower")
+            else:
+                print(message.step, message.array[0])
+```
+
+`ctx.receive()` は、届いたものを1件ずつ返します。1件を **メッセージ** と呼びます。
+`message.array` が届いた配列（NumPy配列）、`message.step` がステップ番号、`message.port` が受け取った入口の名前です。
+
+`with message:` のブロックを抜けると、処理が終わったことがシミュレーションへ伝わります。これを **完了通知** と呼びます。
+シミュレーションが終了すると、`for` ループも終わります。
+
+画像を書くためにMatplotlibを使います。CoToCoAの仮想環境に入れておきます。
+
+```sh
+source /path/to/cotocoa/.venv/bin/activate
+pip install matplotlib
+```
+
+## 3. 設定ファイル（cotocoa.yaml）
 
 ```yaml
-schema: 1
 programs:
-  producer:
-    command: ["../../build/snapshot_fortran", "producer"]
+  simulation:
+    command: ["./heat"]
     ranks: 2
-  consumer:
-    command: ["../../build/snapshot_fortran", "consumer"]
+  viewer:
+    command: ["python", "viewer.py"]
     ranks: 1
 connections:
-  - name: potential
-    from: producer.potential
-    to: consumer.potential
-    dtype: float64
-    shape: [3, 5, 7]
-    global_shape: [6, 5, 7]
-    axes: [x, y, z]
-    units: V
-    time_unit: s
+  - from: simulation.temperature
+    to: viewer.slice
+    every: 20
+    selection: {z: 10}
+  - from: simulation.temperature
+    to: viewer.peak
+    every: 20
+    reduce: max
 ```
 
-実際のファイルには、この後に既定値を明示した4行（`mode`・`distribution`・`delivery`・`buffer_slots`）が続きます。
-省略しても同じ動作になるので、ここでは省いています。
-
-設定は2つの部分からなります。
-
-**`programs`：動かすプログラム。**
-`producer` と `consumer` はプログラムに付けた名前です。
-名前は自由に付けられます（言語別のガイドでは、同じ役割のプログラムに `simulation`・`analysis` と名付けています）。
+**`programs`** には、動かすプログラムを書きます。
+`simulation` と `viewer` は、それぞれのコードで開くときに使った名前です。
 `command` は起動するコマンド、`ranks` はMPIプロセス数です。
-この例では同じ実行ファイルを、引数を変えて送信側・受信側の両方に使っています。
-`command` の相対パスは、設定ファイルのあるディレクトリ（`examples/snapshot/`）から見たパスです。
 
-**`connections`：プログラム間をつなぐ線。**
-`from: producer.potential` は「`producer` というプログラムの、`potential` という名前の出口」を表します。
-`to: consumer.potential` は「`consumer` の、`potential` という名前の入口」です。
-この出入口の名前を **ポート** と呼びます。プログラムのコードでは、ポート名を指定して送受信します。
-
-残りの項目は、この線を流れる配列の形式です。
+**`connections`** には、プログラムをつなぐ線を書きます。
+`from: simulation.temperature` は、`simulation` が `temperature` という名前で登録した量です。
+`to: viewer.slice` は、`viewer` の `slice` という名前の入口です。
+残りの項目が、取り出すものを決めます。
 
 | 項目 | この例の値 | 意味 |
 | --- | --- | --- |
-| `dtype` | `float64` | 要素の型 |
-| `shape` | `[3, 5, 7]` | 1プロセスが1回に送る配列の形状 |
-| `global_shape` | `[6, 5, 7]` | 全プロセス分を合わせた領域の形状 |
-| `axes` | `[x, y, z]` | 各軸の名前 |
-| `units` | `V` | 値の単位（受信側へ伝える注記） |
-| `time_unit` | `s` | `send` に付けられる時刻の単位。この例では時刻を付けていない |
+| `every` | `20` | 20ステップに1回 |
+| `selection` | `{z: 10}` | z = 10 の断面（格子点番号、0始まり） |
+| `reduce` | `max` | 全体の最大値 |
 
-どちらのプログラムが送信側で、どちらが受信側かは、`from` と `to` から決まります。
+配列の型や形は書きません。シミュレーションの登録から決まります。
 
-## 2. 設定を確認する
+## 4. ビルドして実行する
+
+`my_heat/` で、シミュレーションをビルドします。
+`COTOCOA` は、CoToCoAのリポジトリの場所です。コンパイラ名は、CoToCoAをビルドしたときと同じものにします。
 
 ```sh
-.venv/bin/cotocoa check examples/snapshot/cotocoa.yaml
+COTOCOA=/path/to/cotocoa
+mpifort -I$COTOCOA/build/modules heat.f90 -L$COTOCOA/build -lcotocoa_fortran -lcotocoa \
+  -Wl,-rpath,$COTOCOA/build -o heat
+```
+
+設定を確認します。`check` は設定の書き間違いを調べるだけで、プログラムは起動しません。
+
+```sh
+cotocoa check cotocoa.yaml
 ```
 
 ```text
-valid: producer -> consumer; 4 ranks including Coupler
+valid: simulation -> viewer; 3 ranks
 ```
 
-`check` は、設定の書き間違いや実行ファイルの有無を調べます。MPIプログラムは起動しません。
-表示の「4 ranks including Coupler」が、ジョブに必要なMPIプロセス数です。
-
-## 3. 実行する
-
-`cotocoa run` が、送信側・Coupler・受信側をまとめて1つのMPIジョブとして起動します。
-起動方法を `--launcher` で選びます。
+「3 ranks」が、ジョブに必要なMPIプロセス数です。
+`cotocoa run` で、2つのプログラムを1つのMPIジョブとして起動します。
 
 **自分のPCなど、`mpiexec` を直接使える環境：**
 
 ```sh
-.venv/bin/cotocoa run examples/snapshot/cotocoa.yaml --launcher mpiexec
+cotocoa run cotocoa.yaml --launcher mpiexec
 ```
 
 **Slurmを使うスーパーコンピュータ：**
-4プロセス以上を確保したジョブの中で、次のコマンドを**1回だけ**実行します。
+3プロセス以上を確保したジョブの中で、次のコマンドを**1回だけ**実行します。
 
 ```sh
-.venv/bin/cotocoa run examples/snapshot/cotocoa.yaml --launcher slurm
+cotocoa run cotocoa.yaml --launcher slurm
 ```
 
-`cotocoa run` は、内部で `srun` を呼んで4プロセスを起動します。
-`cotocoa run` 自体を `srun -n 4` で起動しないでください。4つの `cotocoa run` が別々に動いてしまいます。
+`cotocoa run` は、内部で `srun` を呼んで全プロセスを起動します。
+`cotocoa run` 自体を `srun` で起動しないでください。
 
-KUDPC用のジョブスクリプト [examples/snapshot/kudpc.sbatch](../examples/snapshot/kudpc.sbatch) も用意しています。
-キュー名を自分が使えるものに替えて投入します。
-
-```sh
-sbatch -p キュー名 examples/snapshot/kudpc.sbatch
-```
-
-このスクリプトの出力は `build/cotocoa-snapshot.ジョブID.out` に書かれます。
-
-## 4. 結果を見る
-
-次のような出力が得られます（数値の桁揃えはコンパイラによって異なります）。
+## 5. 結果を見る
 
 ```text
-cotocoa: run record: /path/to/cotocoa/examples/snapshot/.cotocoa/runs/20261116T001416Z-1a2b3c4d
- step=    1  source=    1  mean=   2.00000000000000
- step=    1  source=    0  mean=   1.00000000000000
- step=    2  source=    1  mean=   3.00000000000000
- step=    2  source=    0  mean=   2.00000000000000
- ...
- step=   10  source=    1  mean=   11.0000000000000
- step=   10  source=    0  mean=   10.0000000000000
+cotocoa: run record: /path/to/my_heat/.cotocoa/runs/20261227T021500Z-1a2b3c4d
+20 91.63654934320229
+40 74.26826256555897
+60 59.940478507611
+...
+200 20.228178872917
 ```
 
-1行目は、この実行の記録が保存された場所です。後で `cotocoa status` に渡すと、実行状態を確認できます。
+1行目は、この実行の記録が保存された場所です。[実行状態を調べる](RUNNING.md#実行状態を調べる)ときに使います。
+2行目以降が受け手の表示です。熱が広がり、最大値が下がっていきます。
 
-2行目以降が受信側の表示で、1行が受信した配列1つに対応します。
+`my_heat/` には `slice_0020.png` から `slice_0200.png` までの10枚の画像ができます。1点が1画素の、60×40の小さな画像です。
+z = 10 の断面は、2つ目のプロセスが持つ範囲にあります。
+どのプロセスが持っていても、またがっていても、受け手には全体の断面が1つの配列として届きます。
 
-- `step` は、送信側が付けたステップ番号（1〜10）です。
-- `source` は、送信側の何番目のプロセスが送ったかを表します（0または1）。
-- `mean` は、届いた配列の平均値です。送信側は配列を `step + source` で埋めているので、平均もその値になります。
+## 6. 設定だけを変えて、別のものを取り出す
 
-2プロセスが10回ずつ送るので、受信は合計**20件**です。
-送信側の2プロセスの配列は、1つにまとめられずに**別々に届く**ことに注目してください。
-同じプロセスからの配列はステップ順に届きますが、`source=0` と `source=1` のどちらが先に届くかは実行ごとに変わります。
-
-## 5. コードを読む
-
-この例のFortranプログラム [examples/snapshot/fortran.f90](../examples/snapshot/fortran.f90) を、部分ごとに見ていきます。
-
-### 開始：Contextを開く
-
-```fortran
-type(ctca_context) :: ctx
-
-call get_command_argument(1, name)     ! 'producer' または 'consumer'
-call ctx%open(trim(name))
-call MPI_Comm_rank(ctx%comm(), rank, ierr)
-```
-
-`ctx%open` に、設定ファイルの `programs` に書いた自分の名前を渡します。
-これでCoToCoAに参加し、送受信ができる状態になります。この状態を表す変数 `ctx` を **Context** と呼びます。
-型名は `ctca_` で始まりますが、`use cotocoa` で読み込む型です。従来APIの `ctca` モジュールとは関係ありません。
-
-MPIの初期化（`MPI_Init`）は `ctx%open` が行うので、自分で呼ぶ必要はありません。
-すでに `MPI_Init` を呼んでいるプログラムでは、そのまま残して構いません
-（[既存のMPIプログラムへ組み込む](GUIDE-FORTRAN.md#既存のmpiプログラムへ組み込む)）。
-
-`ctx%comm()` は、**自分のプログラムのプロセスだけ**を含むMPIコミュニケータを返します。
-`MPI_COMM_WORLD` にはCouplerや相手のプログラムも含まれるため、
-プロセス番号の取得や自分の計算のためのMPI通信には、`MPI_COMM_WORLD` の代わりに `ctx%comm()` を使います。
-ここでは `rank` に、送信側なら0または1が入ります。
-
-### 送信側：配列を送る
-
-```fortran
-real(c_double) :: field(3,5,7)
-
-do step = 1, 10
-  field = real(step+rank, c_double)
-  call ctx%send('potential', field, step=int(step,c_int64_t), &
-                offset=[int(rank*3,c_int64_t), 0_c_int64_t, 0_c_int64_t])
-end do
-```
-
-`ctx%send` の引数は次のとおりです。
-
-| 引数 | この例の値 | 意味 |
-| --- | --- | --- |
-| ポート名 | `'potential'` | 設定の `from: producer.potential` のポート名 |
-| 配列 | `field` | 送る配列。型と形状は設定の `dtype`・`shape` と一致させる |
-| `step` | 1〜10 | この配列に付けるステップ番号。受信側へそのまま伝わる |
-| `offset` | `[rank*3, 0, 0]` | この配列が全体領域のどこから始まるか（**0始まり**） |
-
-`offset` は、rank 0なら `[0,0,0]`、rank 1なら `[3,0,0]` です。
-これによって受信側は、届いた配列が全体領域 `[6,5,7]` のどの部分かを知ることができます。
-
-`send` は配列の内容をコピーしてから戻ります。
-戻った後は、受信側の処理を待たずに `field` を書き換えて次のステップへ進めます。
-
-### 受信側：配列を受け取る
-
-```fortran
-type(ctca_message) :: message
-real(c_double), allocatable :: received(:,:,:)
-logical :: available
-
-do
-  call ctx%receive('potential', message, has_message=available)
-  if (.not. available) exit
-  call message%copy_to(received)
-  print *, 'step=',message%step(),' source=',message%source_rank(), &
-           ' mean=',sum(received)/size(received)
-  call message%complete()
-end do
-```
-
-受信側は「受け取る → 処理する → 完了を知らせる」を繰り返します。
-
-1. `ctx%receive` は、配列が1つ届くまで待ちます。届いたものを **メッセージ** と呼びます。
-   メッセージには、配列と、`step` や送信元などの付随情報が入っています。
-2. `message%copy_to(received)` で、配列を自分の変数へ取り出します。`received` は自動的に割り付けられます。
-3. `message%step()` や `message%source_rank()` で、付随情報を取り出します。
-4. 処理が終わったら `message%complete()` を呼びます。これを **完了通知** と呼びます。
-
-完了通知は省略できません。
-送信側は、送った配列のコピーを、受信側が完了通知するまで保持しています。
-完了通知がないとコピーがたまり、やがて送信側の `send` が待ったままになります。
-
-すべての送信側プログラムが終了すると、`ctx%receive` は `available` に偽を返します。
-ここでループを抜けます。受信側は、こうして終わりが知らされるまで受信を続けてください。
-
-### 終了：Contextを閉じる
-
-```fortran
-call ctx%close()
-```
-
-送信側の `close` は、送った配列がすべて受信側で処理されるのを待ってから終了します。
-`ctx%open` がMPIを初期化した場合は、`close` がMPIの終了処理（`MPI_Finalize`）も行います。
-
-## 6. 受信側をPythonに替える
-
-送信側のFortranプログラムはそのままで、受信側だけをPythonに替えてみます。
-受信側のPythonプログラムは [examples/snapshot/python.py](../examples/snapshot/python.py) の後半です。
+シミュレーションには手を加えず、設定だけを変えてみます。
+届いたものを何でも表示する受け手を、`show.py` として作ります。
 
 ```python
-with Context(name) as ctx:
-    for message in ctx.receive("potential"):
+from cotocoa import Context
+
+with Context("viewer") as ctx:
+    for message in ctx.receive():
         with message:
-            print(message.step, message.source_rank, message.array.mean())
+            print(message.step, message.port, message.axes, message.array.shape, message.array.dtype)
 ```
 
-Fortran版と同じ流れです。`with message:` のブロックを抜けるときに、自動で完了通知が行われます。
-
-設定ファイルで変わるのは、`consumer` の `command` の1行だけです。
-変更済みの設定を [examples/snapshot/fortran-to-python.yaml](../examples/snapshot/fortran-to-python.yaml) に用意しています。
+次の設定を `more.yaml` として置きます。
 
 ```yaml
-  consumer:
-    command: ["../../.venv/bin/python", "python.py", "consumer"]
+programs:
+  simulation:
+    command: ["./heat"]
+    ranks: 2
+  viewer:
+    command: ["python", "show.py"]
     ranks: 1
+connections:
+  - from: simulation.temperature      # 全体を単精度で、100ステップに1回
+    to: viewer.whole
+    every: 100
+    dtype: float32
+  - from: simulation.temperature      # xは10〜49を2点おき、zは末尾の5層
+    to: viewer.region
+    every: 100
+    selection: {x: [10, 49, 2], z: [-5, -1]}
+  - from: simulation.temperature      # z方向に平均した分布
+    to: viewer.mean_z
+    every: 100
+    reduce: {op: mean, over: [z]}
+  - from: simulation.temperature      # 2点を結ぶ線の上の50点（格子点の間は線形補間）
+    to: viewer.line
+    every: 100
+    line: {from: [0, 15, 10], to: [59, 15, 10], count: 50}
 ```
 
-実行方法はこれまでと同じです。
-
 ```sh
-.venv/bin/cotocoa run examples/snapshot/fortran-to-python.yaml --launcher mpiexec
+cotocoa run more.yaml --launcher mpiexec
 ```
 
 ```text
-1 0 1.0
-1 1 2.0
-2 0 2.0
-2 1 3.0
-...
-10 0 10.0
-10 1 11.0
+100 whole ('x', 'y', 'z') (60, 40, 20) float32
+100 region ('x', 'y', 'z') (20, 40, 5) float64
+100 mean_z ('x', 'y') (60, 40) float64
+100 line ('point',) (50,) float64
+200 whole ('x', 'y', 'z') (60, 40, 20) float32
+200 region ('x', 'y', 'z') (20, 40, 5) float64
+200 mean_z ('x', 'y') (60, 40) float64
+200 line ('point',) (50,) float64
 ```
 
-送信側のFortranプログラムには手を加えていません。
-相手がどの言語で書かれているかは設定ファイルだけで決まり、コードには現れないためです。
+異なるポートのメッセージが届く順序は、実行ごとに変わることがあります。
 
-ほかの組み合わせも、`command` を次の表から選ぶだけで試せます。
-
-| 言語 | `producer` の `command` | `consumer` の `command` |
-| --- | --- | --- |
-| Fortran | `["../../build/snapshot_fortran", "producer"]` | `["../../build/snapshot_fortran", "consumer"]` |
-| C | `["../../build/snapshot_c", "producer"]` | `["../../build/snapshot_c", "consumer"]` |
-| Python | `["../../.venv/bin/python", "python.py", "producer"]` | `["../../.venv/bin/python", "python.py", "consumer"]` |
-
-Cの受信側は、平均値の代わりに配列の先頭の値を表示します（この例ではどちらも同じ値です）。
-ソースは [c.c](../examples/snapshot/c.c) と [python.py](../examples/snapshot/python.py) にあります。
+設定で選べるものの全体は、[計算中のデータを取り出す](EXPORT.md)で説明しています。
 
 ## 7. うまく動かないとき
 
 | 症状 | 確認すること |
 | --- | --- |
-| `command is not executable` と表示される | `build/` にサンプルがビルドされているか。[インストール](INSTALL.md)の手順2を確認する |
-| `cannot load libcotocoa` と表示される | `build/libcotocoa.so` があるか |
+| `command is not executable` と表示される | `heat` がビルドされているか。`command` の相対パスは、設定ファイルのあるディレクトリから見たもの |
+| `cannot load libcotocoa` と表示される | リポジトリに `build/libcotocoa.so` があるか |
 | `--launcher slurm requires an existing Slurm allocation` と表示される | Slurmのジョブの中で実行しているか |
 | `run/probe must execute on compute resources` と表示される | KUDPCのログインノードで実行している。ジョブの中で実行する |
-| 何も表示されないまま終わらない | 確保したプロセス数が4以上か。`cotocoa status examples/snapshot/.cotocoa/runs` で状態を見る |
+| `the grid has no axis ...` と表示される | `selection` などに書いた軸の名前が、`define` の `axes` と一致しているか |
+| 何も表示されないまま終わらない | 確保したプロセス数が3以上か。`cotocoa status .cotocoa/runs` で状態を見る |
 
 ほかの症状は[困ったとき](TROUBLESHOOTING.md)を参照してください。
 
 ## 次に読むもの
 
-- 送受信の流れや「完了通知」の意味をもう少し詳しく知る → [しくみと用語](CONCEPTS.md)
+- 取り出し方の全体と、粒子の取り出し → [計算中のデータを取り出す](EXPORT.md)
 - 自分のプログラムに組み込む → [Fortran](GUIDE-FORTRAN.md)・[C](GUIDE-C.md)・[Python](GUIDE-PYTHON.md)のガイド
-- 配列の形状やプロセス数を変える → [設定ファイル](CONFIGURATION.md)
-- 分割して届いた配列を全体の配列 `[6,5,7]` にまとめる → [分割された配列をまとめる](ASSEMBLY.md)
+- 受け渡しの流れと、「完了通知」の意味 → [しくみと用語](CONCEPTS.md)
+- 画像を書くのに時間がかかり、計算が待たされる → [受信が追いつかないとき](DELIVERY.md)

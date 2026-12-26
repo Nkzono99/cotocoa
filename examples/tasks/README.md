@@ -5,22 +5,24 @@
 Taskの考え方と書き方は、[計算をワーカーへ依頼する](../../docs/TASKS.md)で説明しています。
 
 ```text
-  producer rank 0 --+                     +--> consumer group 0 (1 rank)
-                    +--> Coupler (queue) -+
-  producer rank 1 --+                     +--> consumer group 1 (1 rank)
+  producer rank 0 --+     +-->  consumer group 0 (1 rank)
+                    +-----+
+  producer rank 1 --+     +-->  consumer group 1 (1 rank)
+
+        each task goes to one free group
 ```
 
 ## 実行する
 
 [インストール](../../docs/INSTALL.md)を終えた後、リポジトリの直下から実行します。
-必要なMPIプロセスは、送信側2 + Coupler 1 + 受信側2 = **5** です。
+必要なMPIプロセスは、送信側2 + 受信側2 = **4** です。
 
 ```sh
 .venv/bin/cotocoa check examples/tasks/tasks.yaml
 .venv/bin/cotocoa run examples/tasks/tasks.yaml --launcher mpiexec
 ```
 
-Slurmでは、5プロセス以上を確保したジョブの中で、`--launcher slurm` に替えて1回だけ実行します。
+Slurmでは、4プロセス以上を確保したジョブの中で、`--launcher slurm` に替えて1回だけ実行します。
 
 ```text
 step=0 sum=3.0
@@ -56,4 +58,4 @@ step=9 sum=30.0
 
 設定ファイルの `consumer` は `ranks: 2`、`group_size: 1` なので、1プロセスのワーカーが2つできます。
 `ranks: 4`、`group_size: 2` にすると、2プロセスのワーカーが2つになります。
-この場合に必要なMPIプロセスは、2 + 1 + 4 = 7 です。
+この場合に必要なMPIプロセスは、2 + 4 = 6 です。
