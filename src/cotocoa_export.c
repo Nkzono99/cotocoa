@@ -972,29 +972,32 @@ static void receive_rows(cotocoa_context *ctx,const ctco_notice *notice,ctco_ori
     const int64_t *w=o->words; int wire=(int)w[D_WIRE]; int64_t columns=w[D_COLUMN_COUNT],id=w[D_ID],width=(int64_t)row_width(columns,id,wire),rows=0; size_t unit=ctco_itemsize(wire);
     ctco_program *a=&ctx->plan.programs[ctx->plan.connections[connection].producer];
     if(ctx->rank==0) {
-        int *counts=malloc((size_t)a->ranks*sizeof(int)); MPI_Message *pending=malloc((size_t)a->ranks*sizeof(MPI_Message));
-        if(!counts || !pending) ctco_fatal(ctx,"cannot allocate a frame of rows");
-        double started=MPI_Wtime(); int64_t largest=0;
+        int *counts=malloc((size_t)a->ranks*sizeof(int)); MPI_Message *pending=malloc((size_t)a->ranks*sizeof(MPI_Message)); MPI_Request *requests=malloc((size_t)a->ranks*sizeof(MPI_Request));
+        if(!counts || !pending || !requests) ctco_fatal(ctx,"cannot allocate a frame of rows");
+        double started=MPI_Wtime(); size_t messages=0;
         for(int r=0;r<a->ranks;++r) {
             MPI_Status status; int there=0; const int64_t *q=&w[D_HEAD+r*PART_WORDS];
             if(q[8]>=0) counts[r]=(int)(ctco_mark_of(wait_shared(ctx,notice,q,0))->bytes/(int64_t)unit);
             else for(;;) {
                 MPI_Improbe(a->first+r,TAG_PAYLOAD+connection,ctx->data_comm,&there,&pending[r],&status);
-                if(there) { MPI_Get_count(&status,ctco_mpi_type(wire),&counts[r]); break; }
+                if(there) { MPI_Get_count(&status,ctco_mpi_type(wire),&counts[r]); messages+=(size_t)counts[r]*unit; break; }
                 ctco_guard("rows",started);
             }
-            rows+=counts[r]/width; if(counts[r]>largest) largest=counts[r];
+            rows+=counts[r]/width;
         }
         if(rows>INT_MAX/width) ctco_fatal(ctx,"%s: a frame has %lld rows, too many; use sample or a selection",message->metadata.name,(long long)rows);
         message->data=malloc((size_t)(rows ? rows*columns : 1)*unit);
         if(id>=0) message->ids=malloc((size_t)(rows ? rows : 1)*8);
-        char *part=malloc((size_t)(largest ? largest : 1)*unit);
-        if(!message->data || !part || (id>=0 && !message->ids)) ctco_fatal(ctx,"cannot allocate %lld rows",(long long)rows);
-        int64_t at=0;
+        char *parts=malloc(messages ? messages : 1),*part=parts;
+        if(!message->data || !parts || (id>=0 && !message->ids)) ctco_fatal(ctx,"cannot allocate %lld rows",(long long)rows);
+        for(int r=0;r<a->ranks;++r) if(w[D_HEAD+r*PART_WORDS+8]<0) {
+            MPI_Imrecv(part,counts[r],ctco_mpi_type(wire),&pending[r],&requests[r]); part+=(size_t)counts[r]*unit;
+        }
+        int64_t at=0; part=parts;
         for(int r=0;r<a->ranks;++r) {
             const int64_t *q=&w[D_HEAD+r*PART_WORDS]; char *own=NULL;
             if(q[8]>=0) own=shared_share(ctx,notice,q,(size_t)counts[r]*unit);
-            else MPI_Mrecv(part,counts[r],ctco_mpi_type(wire),&pending[r],MPI_STATUS_IGNORE);
+            else ctco_wait_request(&requests[r],"rows");
             int64_t n=counts[r]/width;
             for(int64_t j=0;j<columns;++j) {
                 const char *from=(own ? own : part)+column_at(j,id,wire,(size_t)n); char *to=(char *)message->data+(size_t)(j*rows+at)*unit;
@@ -1003,10 +1006,10 @@ static void receive_rows(cotocoa_context *ctx,const ctco_notice *notice,ctco_ori
                 if(wire==COTOCOA_FLOAT64) for(int64_t i=0;i<n;++i) ((double *)to)[i]=(double)v[i];
                 else for(int64_t i=0;i<n;++i) ((float *)to)[i]=(float)v[i];
             }
-            if(own) ctco_mark_taken(own,notice->sequence);
+            if(own) ctco_mark_taken(own,notice->sequence); else part+=(size_t)counts[r]*unit;
             at+=n;
         }
-        free(part); free(pending); free(counts);
+        free(parts); free(requests); free(pending); free(counts);
     }
     if(ctx->ranks>1) {
         MPI_Bcast(&rows,1,MPI_INT64_T,0,ctx->comm);
