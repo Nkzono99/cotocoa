@@ -2,11 +2,16 @@
 #define _POSIX_C_SOURCE 200809L
 #include "cotocoa_internal.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 #include <unistd.h>
 
 static int from_launcher(const char *const *names)
@@ -29,29 +34,59 @@ int cotocoa_launch_size(void)
     static const char *const names[]={"PMI_SIZE","OMPI_COMM_WORLD_SIZE","PMIX_SIZE","SLURM_STEP_NUM_TASKS","SLURM_NTASKS",NULL};
     return from_launcher(names);
 }
-/* The other ranks of the job wait in MPI_Init for this one. Where the launcher does not end them (srun without
- * --kill-on-bad-exit), a program that fails before it has started MPI, such as a script that misses a module, would
- * leave them there. So this process joins them and ends the job. */
-static void end_job(const char *command,int status)
+/* A launched program tells the process that waits for it when it opens and closes its context. */
+static const char LAUNCHER[]="COTOCOA_LAUNCH_FD";
+void ctco_tell_launcher(char event)
 {
-    fprintf(stderr,"cotocoa: '%s' ended with %s %d\n",command,WIFSIGNALED(status) ? "signal" : "exit code",
-        WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status));
+    const char *text=getenv(LAUNCHER); struct stat info;
+    if(!text || !*text) return;
+    int fd=atoi(text);
+    if(fstat(fd,&info) || !S_ISFIFO(info.st_mode)) return;
+    while(write(fd,&event,1)<0 && errno==EINTR) {}
+}
+/* The program has ended but not as it should. Before it opened its context, the other ranks of the job wait for it in
+ * MPI_Init. Not every launcher ends them (srun needs --kill-on-bad-exit), so this process takes its place there and ends
+ * the job. Later, the end of this process has to tell the launcher what the end of the program would have. */
+static void end_as(const char *command,int status,int opened)
+{
+    int code=WIFEXITED(status) && WEXITSTATUS(status) ? WEXITSTATUS(status) : EXIT_FAILURE;
+    char how[64]="";
+    if(WIFSIGNALED(status)) snprintf(how,sizeof(how)," with signal %d",WTERMSIG(status));
+    else if(WEXITSTATUS(status)) snprintf(how,sizeof(how)," with exit code %d",WEXITSTATUS(status));
+    fprintf(stderr,"cotocoa: '%s' ended%s %s\n",command,how,opened ? "before it closed its context" : "without opening a context");
     fflush(stderr);
-    signal(SIGALRM,SIG_DFL); alarm(120);     /* the others have left MPI already */
-    int code=WIFEXITED(status) ? WEXITSTATUS(status) : EXIT_FAILURE;
-    MPI_Init(NULL,NULL); MPI_Abort(MPI_COMM_WORLD,code);
-    exit(code);
+    if(!opened) {
+        signal(SIGALRM,SIG_DFL); alarm(120);     /* should the others not come to MPI_Init any more */
+        MPI_Init(NULL,NULL); MPI_Abort(MPI_COMM_WORLD,code);
+    }
+    if(WIFSIGNALED(status)) { signal(WTERMSIG(status),SIG_DFL); raise(WTERMSIG(status)); }
+    _exit(code);
 }
 int cotocoa_launch(const char *command,cotocoa_error *error)
 {
-    int initialized=0,status; MPI_Initialized(&initialized);
+    int initialized=0,status,ends[2]; MPI_Initialized(&initialized);
     if(initialized) return ctco_fail(error,COTOCOA_STATE,"launch: MPI has already been initialized");
     if(!command || !*command) return ctco_fail(error,COTOCOA_INVALID,"launch: empty command");
+    if(pipe(ends)) return ctco_fail(error,COTOCOA_STATE,"launch: cannot start '%s': %s",command,strerror(errno));
+    char fd[16]; snprintf(fd,sizeof(fd),"%d",ends[1]);
     fflush(NULL);
     pid_t child=fork();
-    if(child<0) return ctco_fail(error,COTOCOA_STATE,"launch: cannot start '%s'",command);
-    if(child==0) { execl("/bin/sh","sh","-c",command,(char *)NULL); _exit(127); }
-    while(waitpid(child,&status,0)<0) if(errno!=EINTR) return ctco_fail(error,COTOCOA_STATE,"launch: lost '%s'",command);
-    if(!WIFEXITED(status) || WEXITSTATUS(status)) end_job(command,status);
+    if(child<0) {
+        close(ends[0]); close(ends[1]);
+        return ctco_fail(error,COTOCOA_STATE,"launch: cannot start '%s': %s",command,strerror(errno));
+    }
+    if(child==0) {
+#ifdef __linux__
+        prctl(PR_SET_PDEATHSIG,SIGTERM);     /* a launcher may only end the process that it started */
+#endif
+        close(ends[0]); setenv(LAUNCHER,fd,1);
+        execl("/bin/sh","sh","-c",command,(char *)NULL); _exit(127);
+    }
+    close(ends[1]);
+    while(waitpid(child,&status,0)<0 && errno==EINTR) {}
+    /* What the program started in the background may still hold the other end. */
+    char events[2]; fcntl(ends[0],F_SETFL,O_NONBLOCK);
+    ssize_t told=read(ends[0],events,sizeof(events));
+    if(told<2 || !WIFEXITED(status) || WEXITSTATUS(status)) end_as(command,status,told>0);
     _exit(EXIT_SUCCESS);
 }

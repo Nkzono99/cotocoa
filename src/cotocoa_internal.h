@@ -72,6 +72,7 @@ struct cotocoa_context {
 
 /* cotocoa.c */
 int ctco_fail(cotocoa_error *error, int code, const char *format, ...);
+void ctco_tell_launcher(char event);
 void ctco_fatal(cotocoa_context *ctx, const char *format, ...);
 void ctco_status(cotocoa_context *ctx, const char *phase, const char *detail, int force);
 void ctco_guard(const char *operation, double started);

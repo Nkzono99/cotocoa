@@ -245,6 +245,7 @@ int cotocoa_open(const char *name,const char *plan,cotocoa_context **out,cotocoa
     int initialized,finalized; MPI_Finalized(&finalized);
     if(finalized || context_used) return ctco_fail(error,COTOCOA_STATE,"only one Context lifetime is supported per process");
     MPI_Initialized(&initialized); if(!initialized) MPI_Init(NULL,NULL);
+    ctco_tell_launcher('o');
     cotocoa_context *ctx=calloc(1,sizeof(*ctx));
     if(!ctx) ctco_fatal(NULL,"cannot allocate Context");
     ctx->program=-1; ctx->status_fd=-1; ctx->owns_mpi=!initialized; ctx->current_connection=-1;
@@ -690,7 +691,7 @@ int cotocoa_close(cotocoa_context *ctx,cotocoa_error *e)
     MPI_Comm_free(&ctx->comm); MPI_Comm_free(&ctx->agree_comm); MPI_Comm_free(&ctx->data_comm);
     ctco_status(ctx,"closed",NULL,1);
     if(ctx->status_fd>=0) close(ctx->status_fd);
-    guard_context=NULL;
+    guard_context=NULL; ctco_tell_launcher('c');
     for(cotocoa_ticket *t=ctx->tickets;t;) { cotocoa_ticket *next=t->next; t->completed=1; t->context=NULL; t->next=NULL; t=next; }
     ctco_exports_free(ctx);
     for(int i=0;i<COTOCOA_MAX_PROGRAMS;++i) free(ctx->busy[i]);
