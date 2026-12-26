@@ -116,11 +116,9 @@ cotocoa status /path/to/.cotocoa/runs
 | `consumer`・`worker`・`flush`・`ticket-completion` | 送信側が、受信側の完了通知を待っている |
 | `receive` | 受信側が、次のメッセージを待っている |
 | `sent`・`processing`・`completed` | CoToCoAの中では待っていない。**利用者のコードを実行している** |
-| `open` | Contextを開いた後、まだ待っていない。`publish` だけの送信側では、順調に進んでいてもこのまま |
+| `publish` | （送信側）フレームを送り終えて、利用者のコードを実行している |
+| `open` | Contextを開いた後、まだ何も送受信していない |
 | 記録がない | まだContextを開いていない |
-
-`publish` だけの送信側では、待ち終わった後も `consumer` の表示が残ります。
-本当に待っているかの見分け方は、[各プロセスの状態](RUNNING.md#2行目以降各プロセスの状態)にあります。
 
 送信側と受信側の段階の組み合わせから、原因の見当がつきます。
 
@@ -128,8 +126,8 @@ cotocoa status /path/to/.cotocoa/runs
 | --- | --- | --- |
 | `consumer`・`flush` | `processing` | 受信側がメッセージを処理している。処理が長いか、完了通知（`complete`）を呼んでいない |
 | `consumer`・`flush` | `completed`・`open` | 受信側が次の受信を呼んでいない。複数プロセスの受信側で、一部のプロセスしか受信を呼んでいない場合もこうなる |
-| `sent`・`open` | `receive` | 送信側が利用者のコードの中にいる。計算が長いか、`MPI_COMM_WORLD` を使った通信で止まっている |
-| `open` | `parts of a frame`・`definition` | 送信側の一部のプロセスが `publish` を呼んでいない。または、[届くのが遅い](#届くのが遅い) |
+| `sent`・`publish`・`open` | `receive` | 送信側が利用者のコードの中にいる。計算が長いか、`MPI_COMM_WORLD` を使った通信で止まっている |
+| `publish`・`open` | `parts of a frame`・`definition` | 送信側の一部のプロセスが `publish` を呼んでいない。または、[届くのが遅い](#届くのが遅い) |
 | 一部が `closed` | `receive` | 別の送信側プログラムがまだ動いている。受信の終端は、すべての送信側が終了したときに届く |
 | 記録がない | 記録がない | どれかのプログラムがContextを開いていない。全プログラムが開くまで、ほかのプログラムは待つ |
 
@@ -254,8 +252,9 @@ runtime:
 受信側の `receive` が、1件も返さずに終わる場合です。
 
 - **ポート名の綴り。** 接続の `from` のポート名が、送信側が `define` した名前と違うと、何も届きません。
-  `every` などの取り出しの項目を書いた接続では `does not provide` のエラーになりますが、
-  `from` と `to` だけの接続ではエラーになりません。`every: 1` を書き足すと、名前の間違いを確かめられます。
+  `every` などの取り出しの項目を書いた接続では、始めに `does not provide` のエラーになります。
+  `from` と `to` だけの接続は `send` にも使えるため、エラーにはならず、送信側が終わるときに
+  `warning: connection ...: program ... has never sent '...'` と表示されます。
 - **ステップの範囲。** `start`・`stop`・`every` に当てはまるステップを、`wants`・`publish` に渡しているか。
   `start` の既定値は0なので、負のステップは取り出されません。
 - **`trigger` の条件。** 一度も成り立っていないかもしれません。判定に使う量も、同じステップで `publish` しているか確認してください。

@@ -1,5 +1,4 @@
 #!/bin/bash
-#SBATCH -p gr20001a
 #SBATCH -t 0:10:00
 #SBATCH --rsc p=5:t=1:c=1
 #SBATCH -J cotocoa-clean

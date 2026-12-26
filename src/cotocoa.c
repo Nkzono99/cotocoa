@@ -117,7 +117,7 @@ void cotocoa_abort(cotocoa_context *ctx,const cotocoa_error *error)
     MPI_Initialized(&initialized); MPI_Finalized(&finalized);
     if(initialized && !finalized) MPI_Comm_rank(MPI_COMM_WORLD,&rank);
     /* Where every rank finds the same error, the first one ends the job before the others repeat it. */
-    if(ctx && ctx->rank>0) { struct timespec pause={0,500000000}; nanosleep(&pause,NULL); }
+    if(ctx && ctx->rank>0) { struct timespec pause={2,0}; nanosleep(&pause,NULL); }
     fprintf(stderr,"cotocoa: rank=%d program=%s: %s\n",rank,program_name(ctx),error ? error->message : "unrecoverable error");
     fflush(stderr);
     if(initialized && !finalized) {
@@ -677,7 +677,7 @@ int cotocoa_close(cotocoa_context *ctx,cotocoa_error *e)
     if(ctx->role!=CTCO_PRODUCER && (!ctx->ended || ctx->active))
         ctco_fatal(ctx,"a receiving program must receive to the end of the stream before close");
     if(ctx->role==CTCO_PRODUCER) {
-        ctco_exports_finish(ctx); cotocoa_flush(ctx,e);
+        ctco_exports_finish(ctx); cotocoa_flush(ctx,e); ctco_exports_check_unused(ctx);
         MPI_Barrier(ctx->agree_comm);   /* everything this program sent has been consumed */
         ctco_notice bye={.connection=-1};
         for(int i=0;i<p->program_count && ctx->rank==0;++i) for(int k=0;k<p->connection_count;++k)

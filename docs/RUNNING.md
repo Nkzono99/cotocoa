@@ -320,6 +320,7 @@ rank=2 analysis closed step=5 sent=0 received=10 completed=10 dropped=0
 | `worker` | （送信側）Taskを出す空きができるのを待っている |
 | `flush`・`ticket-completion` | （送信側）`flush` や `close`、Ticketの `wait` で、完了を待っている |
 | `send`・`sent` | （送信側）`send`・`submit` の途中・終えて利用者の計算に戻った |
+| `publish` | （送信側）`publish` でフレームを送り、利用者の計算に戻った |
 | `receive` | （受信側）次のメッセージが届くのを待っている |
 | `definition`・`parts of a frame`・`rows`・`payload` | （受信側）届き始めたメッセージの、残りの部分を待っている |
 | `processing` | （受信側）メッセージを受け取り、利用者の処理に入った |
@@ -329,11 +330,9 @@ rank=2 analysis closed step=5 sent=0 received=10 completed=10 dropped=0
 | `failed` | エラーで中断した。続けて理由が表示される |
 
 利用者の計算が続いている間は、最後の段階のまま変わりません。
-たとえば `sent` や `processing` が続いているプロセスは、利用者の計算をしている最中です。
+たとえば `sent`・`publish`・`processing` が続いているプロセスは、利用者の計算をしている最中です。
 
-**`publish` だけを使う送信側では、待たずに済んだ `publish` は記録されません。**
-そのため、順調に進んでいても `open` や、最後に待ったときの `consumer` のまま、`step` も古い値のままです。
-本当に待っているかどうかは、`--json` の `elapsed_seconds` で分かります。待っている間は、約1秒ごとに増えます。
+`publish` を続けている間は段階が変わらないので、`step` と件数は約1秒ごとに更新されます。
 
 `ranks without a status record` と表示されたプロセスは、一度も状態を記録していません。
 Contextを開く前に終了したか、まだ開いていないことを表します。

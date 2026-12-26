@@ -143,8 +143,11 @@ def borrow():
 
 def export():
     for source, viewers in (('python', 1), ('c', 2), ('fortran', 1)):
-        couple(f'export-{source}', {'sim': (program('export', source, 'sim'), export_cases.RANKS),
-                                    'viewer': (program('export', 'python', 'viewer'), viewers)}, export_cases.connections())
+        text, states = couple(f'export-{source}', {
+            'sim': (program('export', source, 'sim'), export_cases.RANKS),
+            'viewer': (program('export', 'python', 'viewer'), viewers)}, [*export_cases.connections(), {'from': 'sim.typo', 'to': 'viewer.typo'}])
+        assert text.count("program sim has never sent 'typo'") == 1, text
+        assert all(state['step'] == export_cases.STEPS-1 for state in states), states
     # The largest that fits into one slot, so that every frame waits for the one before.
     tight = [dict(c, buffer_slots=1) for c in export_cases.connections()]
     couple('export-one-slot', {'sim': (program('export', 'c', 'sim'), 5), 'viewer': (program('export', 'python', 'viewer'), 1)}, tight)

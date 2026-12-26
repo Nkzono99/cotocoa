@@ -26,6 +26,7 @@ with Context(name) as ctx:
                 part = cases.whole(port, step)[tuple(slice(a, s.stop) for a, s in zip(low, ghost))]
                 box = ctx.needed(port)
                 if box is not None:
+                    assert len(box[0]) == len(box[1]) == ndim
                     assert all(o >= p and o+n <= p+q for o, n, p, q in zip(*box, offset, shape)), (port, box)
                 else:
                     assert port == 'rho' or rank == 4, (port, step, rank)

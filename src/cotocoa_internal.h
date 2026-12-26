@@ -87,6 +87,7 @@ int ctco_consumer_rank(const cotocoa_context *ctx, int connection);
 
 /* cotocoa_export.c */
 void ctco_exports_finish(cotocoa_context *ctx);
+void ctco_exports_check_unused(cotocoa_context *ctx);
 void ctco_exports_free(cotocoa_context *ctx);
 void ctco_receive_frame(cotocoa_context *ctx, const ctco_notice *notice, cotocoa_message *message);
 void ctco_origin_release(ctco_origin *origin);

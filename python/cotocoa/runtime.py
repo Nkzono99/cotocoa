@@ -49,7 +49,7 @@ class Context:
         self._used = False
         self.comm = None
         self._pins = []
-        self._columns = {}
+        self._columns, self._axes = {}, {}
 
     def open(self):
         if self._used:
@@ -154,6 +154,7 @@ class Context:
             grid.axes[d].value = axis.encode()
         grid.units, grid.time_unit = units.encode(), time_unit.encode()
         self._call("define_grid", port.encode(), C.byref(grid))
+        self._axes[port] = grid.ndim
 
     def define_rows(self, port, columns, *, id=None, time_unit=""):
         """Offer a table with any number of rows per rank; id names the integer column that identifies a row."""
@@ -173,7 +174,8 @@ class Context:
         """(offset, shape) of the box this rank must have for publish, or None."""
         offset, count = (C.c_int64*3)(), (C.c_int64*3)()
         self._call("needed", port.encode(), offset, count)
-        return (tuple(offset), tuple(count)) if count[0] else None
+        ndim = self._axes[port]
+        return (tuple(offset)[:ndim], tuple(count)[:ndim]) if count[0] else None
 
     def publish(self, port, array, *, step, time=None, offset=None):
         """offset is the grid point of array[0, 0, ...]."""
@@ -291,7 +293,7 @@ class Message:
     def __exit__(self, exc_type, exc, tb):
         if exc_type:
             traceback.print_exception(exc_type, exc, tb)
-            self._context._abort(f"processing {self.step=} failed: {exc_type.__name__}: {exc}")
+            self._context._abort(f"processing step {self.step} of {self.port} failed: {exc_type.__name__}: {exc}")
         self.complete()
 
     def complete(self):

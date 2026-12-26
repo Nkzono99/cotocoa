@@ -382,6 +382,21 @@ static int check_ports(cotocoa_context *ctx,struct ctco_exports *x,cotocoa_error
     }
     x->checked=1; return COTOCOA_OK;
 }
+/* A connection without extraction settings may also be served by send, so that a wrong port name shows only at the end. */
+void ctco_exports_check_unused(cotocoa_context *ctx)
+{
+    struct ctco_exports *x=ctx->exports;
+    for(int i=0;x && x->port_count && i<ctx->plan.connection_count;++i) {
+        const ctco_connection *c=&ctx->plan.connections[i]; int known=0; int64_t sent=ctx->routes[i].sequence,any=0;
+        for(int k=0;k<x->port_count;++k) known|=!strcmp(x->ports[k].name,c->source_port);
+        if(known || c->producer!=ctx->program || c->kind!=CTCO_STREAM) continue;
+        MPI_Reduce(&sent,&any,1,MPI_INT64_T,MPI_MAX,0,ctx->comm);
+        if(ctx->rank==0 && !any) {
+            fprintf(stderr,"cotocoa: warning: connection %s: program %s has never sent '%s'\n",c->name,ctx->plan.programs[ctx->program].name,c->source_port);
+            fflush(stderr);
+        }
+    }
+}
 
 /* ---- frames ----------------------------------------------------------------- */
 
@@ -390,6 +405,7 @@ static int on_schedule(const ctco_extract *x,int64_t step)
 
 static void send_frame(cotocoa_context *ctx,export *e,const port *q)
 {
+    ctx->current_connection=e->connection; ctx->current_step=e->options.step; ctco_status(ctx,"publish",NULL,0);
     ctco_route *r=&ctx->routes[e->connection]; ctco_slot *s=&r->slots[e->slot];
     if(++r->sequence==1 && ctx->rank==0)
         MPI_Isend(e->definition,e->definition_words,MPI_INT64_T,ctco_consumer_rank(ctx,e->connection),TAG_PAYLOAD+e->connection,ctx->data_comm,&e->definition_request);

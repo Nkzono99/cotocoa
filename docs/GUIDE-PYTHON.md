@@ -264,7 +264,7 @@ ctx.send("samples", field, step=10)
 | `ctx.tasks(operation=None)` | [Task](TASKS.md)を受け取るイテレータ。引数は自分の受信ポート名 |
 | `ctx.define(port, global_shape, *, offset, shape, dtype, axes, units, time_unit)` | 格子の量を登録する |
 | `ctx.wants(port, step)` | このステップにその量が要るか |
-| `ctx.needed(port)` | `publish` が読む範囲 `(先頭, 大きさ)`。どちらも3要素。要る点が無ければ `None` |
+| `ctx.needed(port)` | `publish` が読む範囲 `(先頭, 大きさ)`。どちらも要素数は格子の次元数。要る点が無ければ `None` |
 | `ctx.publish(port, array, *, step, time=None, offset=None)` | 登録した量を渡す |
 | `ctx.define_rows(port, columns, *, id=None, time_unit="")` | 行の表を登録する |
 | `ctx.publish_rows(port, columns, *, step, time=None)` | 行の表を渡す。`columns` は、列の名前から1次元配列への辞書 |
