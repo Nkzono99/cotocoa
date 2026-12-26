@@ -95,11 +95,15 @@ void ctco_guard(const char *operation,double started)
             operation,ctx->current_connection,(long long)ctx->current_step,ctx->plan.timeout);
 }
 /* A consumer with nothing to do leaves the core to others after a
- * millisecond: a viewer may share it with a rank of the simulation. */
-static void idle(const char *operation,double started)
+ * millisecond: a viewer may share it with a rank of the simulation. MPI may take
+ * in one message per look, and the notice of a frame can be behind the data of
+ * hundreds of ranks, so naps are rare while messages arrive. */
+static void idle(cotocoa_context *ctx,const char *operation,double started)
 {
     ctco_guard(operation,started);
-    if(MPI_Wtime()-started>1e-3) { struct timespec pause={0,100000}; nanosleep(&pause,NULL); }
+    if(MPI_Wtime()-started<=1e-3) return;
+    int arriving; MPI_Iprobe(MPI_ANY_SOURCE,MPI_ANY_TAG,ctx->data_comm,&arriving,MPI_STATUS_IGNORE);
+    if(!arriving || ++ctx->looks%256==0) { struct timespec pause={0,100000}; nanosleep(&pause,NULL); }
 }
 
 int ctco_fail(cotocoa_error *error,int code,const char *format,...)
@@ -640,7 +644,7 @@ static int receive_impl(cotocoa_context *ctx,const char *name,int kind,cotocoa_m
         for(;;) {
             int there=0; MPI_Status status;
             MPI_Iprobe(MPI_ANY_SOURCE,TAG_NOTICE,ctx->data_comm,&there,&status);
-            if(!there) { idle("receive",started); continue; }
+            if(!there) { idle(ctx,"receive",started); continue; }
             sender=status.MPI_SOURCE;
             MPI_Recv(&n,(int)sizeof(n),MPI_BYTE,sender,TAG_NOTICE,ctx->data_comm,MPI_STATUS_IGNORE);
             if(n.connection>=0 || !--ctx->byes) break;

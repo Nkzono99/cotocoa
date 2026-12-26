@@ -95,6 +95,7 @@ struct cotocoa_context {
     int64_t current_step;
     uint64_t sent, received, completed, dropped;
     double started, last_status;
+    unsigned looks;
     const char *status_directory;
     size_t status_bytes;
     char phase[64];
