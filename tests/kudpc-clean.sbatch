@@ -38,6 +38,7 @@ programs:
 connections:
   - from: producer.field
     to: consumer.field
+    axes: [x, y, z]
 EOF
 export COTOCOA_TEST_DTYPE=1 COTOCOA_TEST_NDIM=3 COTOCOA_TEST_LOAN=1 COTOCOA_TEST_ASSEMBLE=1
 "$python" -m cotocoa run "$destination/coupling.yaml" --launcher slurm --probe-first \
