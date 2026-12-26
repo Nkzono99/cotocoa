@@ -36,6 +36,8 @@ my_heat/
   cotocoa.yaml    <- 設定
 ```
 
+同じファイルは [examples/export](../examples/export/README.md) にもあります。
+
 ## 1. シミュレーション（heat.f90）
 
 `!>>` の付いた行が、CoToCoAのために書き足す部分です。

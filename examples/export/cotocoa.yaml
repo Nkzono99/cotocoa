@@ -1,0 +1,16 @@
+programs:
+  simulation:
+    command: ["../../build/heat"]
+    ranks: 2
+  viewer:
+    command: ["python", "viewer.py"]
+    ranks: 1
+connections:
+  - from: simulation.temperature
+    to: viewer.slice
+    every: 20
+    selection: {z: 10}
+  - from: simulation.temperature
+    to: viewer.peak
+    every: 20
+    reduce: max

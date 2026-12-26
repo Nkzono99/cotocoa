@@ -207,6 +207,21 @@ def launch():
 
 
 def examples():
+    # examples/export, with a viewer that checks instead of drawing.
+    settings = yaml.safe_load((ROOT/'examples/export/cotocoa.yaml').read_text())
+    viewer = """
+from cotocoa import Context
+peaks, planes = {}, {}
+with Context('viewer') as ctx:
+    for message in ctx.receive():
+        with message:
+            (planes if message.port == 'slice' else peaks)[message.step] = message.array
+assert list(planes) == list(peaks) == list(range(20, 201, 20)), (planes, peaks)
+assert all(planes[s].shape == (60, 40) and planes[s].max() == peaks[s][0] < 100 for s in planes)
+print('PASS', flush=True)
+"""
+    couple('example-export', {'simulation': ([str(BUILD/'heat')], 2), 'viewer': ([sys.executable, '-c', viewer], 1)},
+           settings['connections'])
     for source, target in (('c', 'fortran'), ('fortran', 'python'), ('python', 'c')):
         for name, groups in (('snapshot', 2), ('task', 1)):
             command = {'c': [str(BUILD/f'{name}_c')], 'fortran': [str(BUILD/f'{name}_fortran')],

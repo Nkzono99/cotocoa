@@ -57,7 +57,7 @@ Intel MPIでは `mpiicc`・`mpiifort` です。
 | `libcotocoa.so` | ライブラリ本体 |
 | `libcotocoa_fortran.a`・`modules/` | Fortranから使うためのライブラリとモジュールファイル |
 | `cotocoa-probe` | MPI環境の起動確認用プログラム。`cotocoa probe` が使う |
-| `snapshot_fortran`・`snapshot_c`・`task_fortran`・`task_c` | [examples](../examples/snapshot/README.md) のサンプル |
+| `heat`・`snapshot_fortran`・`snapshot_c`・`task_fortran`・`task_c` | [examples](../examples/export/README.md) のサンプル |
 
 Fortranを使わない場合は、最初の `cmake` に `-DCOTOCOA_ENABLE_FORTRAN=OFF` を加えます。
 この場合は、[チュートリアル](TUTORIAL.md)のFortranのプログラムは動かせません。[C](GUIDE-C.md)か[Python](GUIDE-PYTHON.md)のガイドの例から始めてください。
