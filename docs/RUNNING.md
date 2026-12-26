@@ -319,7 +319,7 @@ rank=2 analysis closed step=5 sent=0 received=10 completed=10 dropped=0
 | `consumer` | （送信側）受信側の完了通知を待っている。送信バッファに空きが無い |
 | `worker` | （送信側）Taskを出す空きができるのを待っている |
 | `flush`・`ticket-completion` | （送信側）`flush` や `close`、Ticketの `wait` で、完了を待っている |
-| `send`・`sent` | （送信側）`send`・`submit` の途中・終えて利用者の計算に戻った |
+| `sent` | （送信側）`send`・`submit` を終えて、利用者の計算に戻った |
 | `publish` | （送信側）`publish` でフレームを送り、利用者の計算に戻った |
 | `receive` | （受信側）次のメッセージが届くのを待っている |
 | `definition`・`parts of a frame`・`rows`・`payload` | （受信側）届き始めたメッセージの、残りの部分を待っている |
@@ -332,7 +332,7 @@ rank=2 analysis closed step=5 sent=0 received=10 completed=10 dropped=0
 利用者の計算が続いている間は、最後の段階のまま変わりません。
 たとえば `sent`・`publish`・`processing` が続いているプロセスは、利用者の計算をしている最中です。
 
-`publish` を続けている間は段階が変わらないので、`step` と件数は約1秒ごとに更新されます。
+送信側の記録は、間隔を空けて書きます。続けて送っている間、`step` と件数は1秒ほど前のものになることがあります。
 
 `ranks without a status record` と表示されたプロセスは、一度も状態を記録していません。
 Contextを開く前に終了したか、まだ開いていないことを表します。

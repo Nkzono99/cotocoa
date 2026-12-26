@@ -56,6 +56,12 @@ static const char *check_tiles(cotocoa_assembler *a,const box *boxes,const int64
     for(int r=0;r<a->sources;++r) volume+=(uint64_t)(boxes[r].shape[0]*boxes[r].shape[1]*boxes[r].shape[2]);
     return volume==(uint64_t)(extent[0]*extent[1]*extent[2]) ? NULL : "all sources arrived but the global frame has holes";
 }
+void ctco_place(char *frame,const int64_t *whole,const int64_t *offset,const int64_t *shape,const char *part,size_t unit)
+{
+    size_t row=(size_t)shape[0]*unit;
+    for(int64_t k=0;k<shape[2];++k) for(int64_t j=0;j<shape[1];++j,part+=row)
+        memcpy(frame+(size_t)(((k+offset[2])*whole[1]+j+offset[1])*whole[0]+offset[0])*unit,part,row);
+}
 static cotocoa_message *assemble(cotocoa_assembler *a,pending_frame *p)
 {
     size_t unit=ctco_itemsize(p->metadata.dtype); const int64_t *g=p->extent;
@@ -66,9 +72,7 @@ static cotocoa_message *assemble(cotocoa_assembler *a,pending_frame *p)
     m->metadata.source_rank=-1; m->metadata.sequence=0;
     for(int d=0;d<3;++d) { m->metadata.shape[d]=m->metadata.global_shape[d]=g[d]; m->metadata.offset[d]=0; }
     for(int r=0;r<a->sources;++r) {
-        const box *b=&p->boxes[r]; const char *from=p->shards[r]; size_t row=(size_t)b->shape[0]*unit;
-        for(int64_t k=0;k<b->shape[2];++k) for(int64_t j=0;j<b->shape[1];++j,from+=row)
-            memcpy((char *)m->data+(size_t)(((k+b->offset[2])*g[1]+j+b->offset[1])*g[0]+b->offset[0])*unit,from,row);
+        const box *b=&p->boxes[r]; ctco_place(m->data,g,b->offset,b->shape,p->shards[r],unit);
     }
     memcpy(a->verified,p->boxes,(size_t)a->sources*sizeof(box));
     return m;

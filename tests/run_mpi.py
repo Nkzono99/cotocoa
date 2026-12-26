@@ -86,6 +86,7 @@ def coupling():
         if source == target == 'c':
             couple('coupling-no-messages', pair('coupling', source, target), [connection], {'COTOCOA_TEST_STEPS': '0'})
             couple('coupling-mpi-of-the-program', pair('coupling', source, target), [connection], {'COTOCOA_TEST_BORROWED': '1'})
+            couple('coupling-messages', pair('coupling', source, target), [connection], {'COTOCOA_TEST_NO_SHARED_MEMORY': '1'})
         if (source, target) == ('c', 'python'):
             couple('coupling-exception', pair('coupling', source, target), [connection], {'COTOCOA_TEST_FAIL': '1'},
                    failure='raise RuntimeError("injected consumer failure")')  # the traceback
@@ -148,6 +149,9 @@ def export():
             'viewer': (program('export', 'python', 'viewer'), viewers)}, [*export_cases.connections(), {'from': 'sim.typo', 'to': 'viewer.typo'}])
         assert text.count("program sim has never sent 'typo'") == 1, text
         assert all(state['step'] == export_cases.STEPS-1 for state in states), states
+    messages = {'COTOCOA_TEST_NO_SHARED_MEMORY': '1'}   # as between nodes
+    couple('export-messages', {'sim': (program('export', 'c', 'sim'), 5), 'viewer': (program('export', 'python', 'viewer'), 1)},
+           export_cases.connections(), messages)
     # The largest that fits into one slot, so that every frame waits for the one before.
     tight = [dict(c, buffer_slots=1) for c in export_cases.connections()]
     couple('export-one-slot', {'sim': (program('export', 'c', 'sim'), 5), 'viewer': (program('export', 'python', 'viewer'), 1)}, tight)
@@ -159,7 +163,8 @@ def export():
         {'from': 'sim.field', 'to': 'viewer.never', 'trigger': dict(peak, above=1e30)}])
     couple('export-progress', sim('export_progress'), [
         {'from': 'sim.field', 'to': 'viewer.whole'}, {'from': 'sim.field', 'to': 'viewer.small', 'selection': {'x': 3}},
-        {'from': 'sim.field', 'to': 'viewer.reduced', 'reduce': {'op': 'mean', 'over': ['x']}}])
+        {'from': 'sim.field', 'to': 'viewer.reduced', 'reduce': {'op': 'mean', 'over': ['x']}},
+        {'from': 'sim.note', 'to': 'viewer.note'}])
     failing = {'sim': (program('export', 'python', 'sim'), 5), 'viewer': (program('export', 'python', 'viewer'), 1)}
     for label, settings, reason in (
             ('port', {'from': 'sim.psi', 'every': 2}, "does not provide 'psi'; it provides phi, rho, flags"),
