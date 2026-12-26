@@ -31,9 +31,10 @@ static const char *program_name(const cotocoa_context *ctx)
     return ctx && ctx->program>=0 ? ctx->plan.programs[ctx->program].name : "startup";
 }
 
-/* One fixed-size JSON record per rank, rewritten in place: a phase change costs a
- * single pwrite and is visible at once, so a rank that then stays in user code for
- * a long time is still reported with its current phase and counters. */
+/* One JSON record per rank, rewritten in place and padded to the longest so far: a
+ * phase change costs a single small pwrite and is visible at once, so a rank that then
+ * stays in user code for a long time is still reported with its current phase and
+ * counters. (Lustre takes 8 us for a page and 1 us for a part of one.) */
 #define STATUS_BYTES 4096
 static size_t status_put(char *buffer,size_t used,const char *format,...)
 {
@@ -56,8 +57,8 @@ void ctco_status(cotocoa_context *ctx,const char *phase,const char *detail,int f
 {
     if(!ctx) return;
     int changed=strcmp(ctx->phase,phase)!=0;
-    snprintf(ctx->phase,sizeof(ctx->phase),"%s",phase);
-    const char *directory=getenv("COTOCOA_RUN_DIR");
+    if(changed) snprintf(ctx->phase,sizeof(ctx->phase),"%s",phase);
+    const char *directory=ctx->status_directory;
     if(!directory || !*directory || ctx->status_failed) return;
     double now=MPI_Wtime();
     /* An unchanged phase is a wait loop reporting progress: refresh it once a second. */
@@ -79,8 +80,9 @@ void ctco_status(cotocoa_context *ctx,const char *phase,const char *detail,int f
         (unsigned long long)ctx->received,(unsigned long long)ctx->completed,(unsigned long long)ctx->dropped,now-ctx->started);
     n=status_string(record,n,detail ? detail : "",4);
     n=status_put(record,n,"}");
-    memset(record+n,' ',STATUS_BYTES-n); record[STATUS_BYTES-1]='\n';
-    if(pwrite(ctx->status_fd,record,STATUS_BYTES,0)==STATUS_BYTES) ctx->last_status=now;
+    if(n+1>ctx->status_bytes) ctx->status_bytes=(n/512+1)*512;
+    memset(record+n,' ',ctx->status_bytes-n); record[ctx->status_bytes-1]='\n';
+    if(pwrite(ctx->status_fd,record,ctx->status_bytes,0)==(ssize_t)ctx->status_bytes) ctx->last_status=now;
     else { ctx->status_failed=1; fprintf(stderr,"cotocoa: cannot write rank status under %s\n",directory); }
 }
 void ctco_guard(const char *operation,double started)
@@ -263,6 +265,7 @@ int cotocoa_open(const char *name,const char *plan,cotocoa_context **out,cotocoa
     cotocoa_context *ctx=calloc(1,sizeof(*ctx));
     if(!ctx) ctco_fatal(NULL,"cannot allocate Context");
     ctx->program=-1; ctx->status_fd=ctx->probe=-1; ctx->owns_mpi=!initialized; ctx->current_connection=-1;
+    ctx->status_directory=getenv("COTOCOA_RUN_DIR");
     MPI_Comm_rank(MPI_COMM_WORLD,&ctx->world_rank); MPI_Comm_size(MPI_COMM_WORLD,&ctx->world_size);
     ctx->started=MPI_Wtime();
     uint32_t endian=1;
