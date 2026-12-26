@@ -93,6 +93,7 @@ def library():
         "message_metadata": ([ptr, C.POINTER(Metadata), err], C.c_int),
         "message_positions": ([ptr, C.c_int, C.c_int64, C.POINTER(C.c_double), longs, err], C.c_int),
         "message_column": ([ptr, C.c_int], text),
+        "message_ids": ([ptr, C.POINTER(C.c_int)], C.POINTER(C.c_int64)),
         "complete": ([ptr, err], C.c_int),
         "message_release": ([ptr], None),
         "assembler_create": ([C.c_int, C.c_uint64, out, err], C.c_int),

@@ -660,7 +660,7 @@ void cotocoa_message_release(cotocoa_message *m)
 {
     if(!m) return;
     if(!m->completed) ctco_fatal(m->context,"cannot release an incomplete message");
-    ctco_origin_release(m->origin); free(m->data); free(m);
+    ctco_origin_release(m->origin); free(m->data); free(m->ids); free(m);
 }
 
 /* ---- close ------------------------------------------------------------------ */

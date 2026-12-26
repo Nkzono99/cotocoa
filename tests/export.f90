@@ -65,6 +65,7 @@ program export
         p(l)%x = mod(p(l)%id*37, 901_c_int64_t)/100.0_c_double
         p(l)%vz = (mod(p(l)%id*53, 201_c_int64_t) - 100)/10.0_c_double
         p(l)%species = int(mod(l - 1, 3_c_int64_t), c_int32_t)
+        p(l)%id = shiftl(int(rank + 40, c_int64_t), 48) + l - 1   ! More bits than a double has.
       end do
       call ctx%rows_begin('particles', s, [ctca_column_of(p%x), ctca_column_of(p%vz), ctca_column_of(p%id)], &
                           filters=[ctca_row_filter(ctca_column_of(p%species), 1.0_c_double, 1.0_c_double)], lanes=2)

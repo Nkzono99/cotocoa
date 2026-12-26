@@ -154,7 +154,7 @@ class Context:
         self._call("define_grid", port.encode(), C.byref(grid))
 
     def define_rows(self, port, columns, *, id=None, time_unit=""):
-        """Offer a table with any number of rows per rank; id names the column that identifies a row."""
+        """Offer a table with any number of rows per rank; id names the integer column that identifies a row."""
         columns = tuple(columns)
         names = (C.c_char_p*len(columns))(*[c.encode() for c in columns])
         self._call("define_rows", port.encode(), len(columns), names, -1 if id is None else columns.index(id),
@@ -272,8 +272,13 @@ class Message:
                 self.coordinates[name] = values
 
     def column(self, name):
-        """One column of a frame of rows."""
-        return self.array[:, self.columns.index(name)]
+        """One column of a frame of rows; the ids of the rows come as int64, which array can only hold rounded."""
+        import numpy as np
+        index, which = self.columns.index(name), C.c_int()
+        ids = self._context._lib.cotocoa_message_ids(self._storage._handle, C.byref(which))
+        if index != which.value:
+            return self.array[:, index]
+        return np.ctypeslib.as_array(ids, (self.shape[0],)).copy() if self.shape[0] else np.empty(0, np.int64)
 
     def __enter__(self):
         if not self._handle:

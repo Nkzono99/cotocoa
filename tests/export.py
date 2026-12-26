@@ -48,7 +48,10 @@ with Context(name) as ctx:
                 assert m.axes == axes and m.time == m.step*0.5 and m.source_rank == -1 and m.sequence == len(seen[m.port])+1
                 if port == 'particles':
                     assert m.form == 'rows' and m.columns == tuple(settings.get('columns', cases.COLUMNS))
-                    assert np.array_equal(m.column(m.columns[-1]), expected[:, -1])
+                    assert np.array_equal(m.column('x'), expected[:, m.columns.index('x')]) if 'x' in m.columns else True
+                    if 'id' in m.columns:
+                        ids = m.column('id')
+                        assert ids.dtype == np.int64 and np.array_equal(ids, cases.IDS[m.port](m.step)), (m.port, m.step)
                 else:
                     ndim = 2 if port == 'surface' else 3
                     assert m.form == 'grid' and m.grid_shape == cases.SHAPE[:ndim] and m.grid_axes == ('x', 'y', 'z')[:ndim]

@@ -170,7 +170,8 @@ int cotocoa_publish(cotocoa_context *ctx, const char *port,
                     const cotocoa_send_options *options, cotocoa_error *error);
 
 /* Tables with any number of rows per rank, such as particles. id_column is the
- * column that identifies a row over time, or -1; `sample` then follows the same rows.
+ * column that identifies a row over time, or -1: it travels as a 64-bit integer, and
+ * `sample` N then follows the same rows, about one in N, chosen by a hash of the id.
  * rows_begin names the columns in the order of define_rows, rows_scan selects from
  * rows [first, first+count), publish_rows sends what was selected.
  * rows_scan makes no MPI call, and threads may call it at the same time with
@@ -209,6 +210,9 @@ int cotocoa_message_positions(const cotocoa_message *message, int axis,
                               cotocoa_error *error);
 /* Name of a column of a rows frame; NULL if there is none. */
 const char *cotocoa_message_column(const cotocoa_message *message, int column);
+/* The ids of the rows with all 64 bits, and which column they are (column may be NULL);
+ * NULL if the frame has none. The view holds them rounded to its type. */
+const int64_t *cotocoa_message_ids(const cotocoa_message *message, int *column);
 int cotocoa_complete(cotocoa_message *message, cotocoa_error *error);
 void cotocoa_message_release(cotocoa_message *message);
 

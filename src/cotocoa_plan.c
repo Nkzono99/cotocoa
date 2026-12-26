@@ -153,12 +153,12 @@ int ctco_plan_parse(const char *text,ctco_plan *p,cotocoa_error *error)
 {
     memset(p,0,sizeof(*p));
     ctco_connection *c=NULL; const char *reason="not a CoToCoA plan"; int number=0;
-    char line[4096];
+    char line[4096],shown[160]="";
     while(text && *text) {
         size_t length=strcspn(text,"\n"); ++number;
         if(length>=sizeof(line)) { reason="line too long"; goto bad; }
         memcpy(line,text,length); line[length]='\0';
-        text+=length+(text[length]=='\n');
+        text+=length+(text[length]=='\n'); snprintf(shown,sizeof(shown),"%.150s",line);
         char *rest=line+strcspn(line," "); while(*rest==' ') ++rest;
         char value[4096]; strcpy(value,rest);
         char *w[MAX_WORDS],*state=NULL; int n=0;
@@ -187,7 +187,7 @@ int ctco_plan_parse(const char *text,ctco_plan *p,cotocoa_error *error)
 bad:
     if(error) {
         error->code=COTOCOA_INVALID;
-        if(number) snprintf(error->message,sizeof(error->message),"plan line %d: %s",number,reason);
+        if(number) snprintf(error->message,sizeof(error->message),"plan line %d, \"%s\": %s",number,shown,reason);
         else snprintf(error->message,sizeof(error->message),"plan: %s",reason);
     }
     ctco_plan_free(p); return COTOCOA_INVALID;

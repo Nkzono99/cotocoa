@@ -26,16 +26,34 @@ def whole(port, step):
 
 
 def particles(rank, step):
-    """The rows of a rank: x, vz, id, species. Only species 1 is published."""
+    """The rows of a rank: x, vz, id, species. Only species 1 is published. An id has more bits than a double."""
     n = np.arange(500*rank+7*step, dtype=np.int64)
-    id = 100000*rank+n
-    return ((id*37) % 901)/100.0, ((id*53) % 201-100)/10.0, id, (n % 3).astype(np.int32)
+    k = 100000*rank+n
+    return ((k*37) % 901)/100.0, ((k*53) % 201-100)/10.0, (rank+40 << 48)+n, (n % 3).astype(np.int32)
 
 
-def rows(step):
+def rows(step, columns=COLUMNS, keep=lambda x, vz, id: True, dtype=float):
     parts = [particles(r, step) for r in range(RANKS)]
     x, vz, id, species = (np.concatenate(p) for p in zip(*parts))
-    return np.stack([x, vz, id.astype(float)], axis=1)[species == 1]
+    table, chosen = {'x': x, 'vz': vz, 'id': id}, (species == 1) & keep(x, vz, id)
+    return np.stack([table[c][chosen].astype(dtype) for c in columns], axis=1)
+
+
+def sampled(x, vz, id):
+    """What `sample: 10` keeps: one id in ten, by a hash."""
+    v = id.astype(np.uint64)
+    v = (v ^ (v >> np.uint64(30)))*np.uint64(0xbf58476d1ce4e5b9)
+    v = (v ^ (v >> np.uint64(27)))*np.uint64(0x94d049bb133111eb)
+    return (v ^ (v >> np.uint64(31))) % np.uint64(10) == 0
+
+
+def far(x, vz, id):
+    return x >= 1000
+
+
+# Exact ids of the cases that contain them.
+IDS = {'rows': lambda s: rows(s, ['id'], dtype=np.int64)[:, 0], 'sample': lambda s: rows(s, ['id'], sampled, np.int64)[:, 0],
+       'nothing': lambda s: rows(s, ['id'], far, np.int64)[:, 0]}
 
 
 def interpolate(array, points):
@@ -86,11 +104,11 @@ CASES = {
     'surface': ('surface', {}, lambda s: whole('surface', s), ('x', 'y')),
     'rows': ('particles', {}, rows, ('row', 'column')),
     'fast': ('particles', {'selection': {'vz': [5, 10]}, 'columns': ['vz', 'x'], 'every': 4},
-             when(lambda s: s % 4 == 0, lambda s: rows(s)[rows(s)[:, 1] >= 5][:, [1, 0]]), ('row', 'column')),
+             when(lambda s: s % 4 == 0, lambda s: rows(s, ['vz', 'x'], lambda x, vz, id: vz >= 5)), ('row', 'column')),
     'sample': ('particles', {'sample': 10, 'dtype': 'float32'},
-               lambda s: rows(s)[rows(s)[:, 2] % 10 == 0].astype(np.float32), ('row', 'column')),
+               lambda s: rows(s, keep=sampled, dtype=np.float32), ('row', 'column')),
     'nothing': ('particles', {'selection': {'x': [1000, 2000]}, 'columns': ['id'], 'every': 7},
-                when(lambda s: s % 7 == 0, lambda s: np.zeros((0, 1))), ('row', 'column')),
+                when(lambda s: s % 7 == 0, lambda s: rows(s, ['id'], far)), ('row', 'column')),
 }
 
 

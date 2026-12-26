@@ -46,8 +46,8 @@ int main(void)
         check(cotocoa_wants(ctx,"particles",s,&wanted,&error)); if(!wanted) continue;
         int64_t n=500*rank+7*s; particle *q=malloc((size_t)(n+1)*sizeof(particle));
         for(int64_t l=0;l<n;++l) {
-            int64_t id=100000*rank+l;
-            q[l]=(particle){.x=((id*37)%901)/100.0*4,.vz=((id*53)%201-100)/10.0,.species=(int32_t)(l%3),.id=id};
+            int64_t id=100000*rank+l;       /* published with more bits than a double has */
+            q[l]=(particle){.x=((id*37)%901)/100.0*4,.vz=((id*53)%201-100)/10.0,.species=(int32_t)(l%3),.id=((int64_t)(rank+40)<<48)+l};
         }
         cotocoa_column c[3]={{&q->x,COTOCOA_FLOAT64,sizeof(particle),0.25},{&q->vz,COTOCOA_FLOAT64,sizeof(particle),1},{&q->id,COTOCOA_INT64,sizeof(particle),1}};
         cotocoa_row_filter f={{&q->species,COTOCOA_INT32,sizeof(particle),1},1,1};

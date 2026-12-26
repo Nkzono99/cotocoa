@@ -172,6 +172,7 @@ module cotocoa
     procedure :: grid_axes => message_grid_axes
     procedure :: positions => message_positions
     procedure :: columns => message_columns
+    procedure :: ids => message_ids
   end type
 
   type :: ctca_assembler
@@ -392,6 +393,12 @@ module cotocoa
       type(c_ptr), value :: message
       integer(c_int), value :: column
       type(c_ptr) :: name
+    end function
+    function c_ids(message, column) bind(c, name='cotocoa_message_ids') result(ids)
+      import
+      type(c_ptr), value :: message
+      integer(c_int), intent(out) :: column
+      type(c_ptr) :: ids
     end function
     function ctca_launch_rank() bind(c, name='cotocoa_launch_rank') result(rank)
       import
@@ -1053,5 +1060,19 @@ contains
       call c_f_pointer(c_column(self%handle, int(i - 1, c_int)), text, [64])
       value(i) = label(text)
     end do
+  end function
+
+  !> The ids of the rows with all 64 bits; empty if the frame has none.
+  function message_ids(self) result(value)
+    class(ctca_message), intent(in) :: self
+    integer(c_int64_t), allocatable :: value(:)
+    integer(c_int64_t), pointer :: ids(:)
+    integer(c_int) :: column
+    type(c_ptr) :: address
+    address = c_ids(self%handle, column)
+    allocate(value(0))
+    if (.not. c_associated(address)) return
+    call c_f_pointer(address, ids, [self%meta%shape(1)])
+    value = ids
   end function
 end module cotocoa

@@ -24,6 +24,7 @@ struct cotocoa_message {
     cotocoa_context *context;
     cotocoa_metadata metadata;
     void *data;
+    int64_t *ids;           /* of rows that have them */
     int completed, sender;  /* world rank that waits for `done` */
     ctco_done done;
     ctco_origin *origin;    /* frames only */
