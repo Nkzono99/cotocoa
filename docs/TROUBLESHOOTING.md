@@ -244,7 +244,7 @@ runtime:
 | --- | --- |
 | `run exceeded timeout_seconds=...`・`timeout waiting for ...` | [時間制限](RUNNING.md#時間制限を設ける)を超えた。止まっている場合は[止まったまま進まない](#止まったまま進まない)を参照。正常に動いているのに出る場合は、`timeout_seconds` を大きくする |
 | `only one Context lifetime is supported per process`・`Context supports one open/close lifetime` | 1つのプロセスでContextを2回開こうとした |
-| `exec: MPI has already been initialized` | `ctca_exec`・`cotocoa_exec` は、MPIの初期化より前に呼ぶ |
+| `launch: MPI has already been initialized` | `ctca_launch`・`cotocoa_launch` は、MPIの初期化より前に呼ぶ |
 | `program ... failed: ...`・`processing ... failed: ...` | （Python）`with` ブロックの中で例外が発生した。続くメッセージが元の例外の内容。発生した行は、その前に表示されるトレースバックで分かる |
 
 ## 何も届かない

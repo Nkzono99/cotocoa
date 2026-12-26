@@ -15,6 +15,6 @@ int main(int argc,char **argv)
         if(!end) return 1;
         strcpy(end,"launch.py sim");
     }
-    cotocoa_exec(command,&error);
+    cotocoa_launch(command,&error);
     fprintf(stderr,"%s\n",error.message); return 1;
 }

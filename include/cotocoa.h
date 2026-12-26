@@ -104,11 +104,12 @@ void cotocoa_abort(cotocoa_context *ctx, const cotocoa_error *error);
 
 /* Before MPI_Init: one executable can start the other programs of its job. A process
  * learns its rank and the number of ranks from the environment of the launcher
- * (-1: unknown) and becomes another program with exec, which only returns if it
- * fails. command is a line for /bin/sh. */
+ * (-1: unknown) and hands its place to another program with cotocoa_launch.
+ * command is a line for /bin/sh. The call returns only if nothing was started; a
+ * command that fails ends the job. */
 int cotocoa_launch_rank(void);
 int cotocoa_launch_size(void);
-int cotocoa_exec(const char *command, cotocoa_error *error);
+int cotocoa_launch(const char *command, cotocoa_error *error);
 
 /* shape holds ndim entries, first axis first. */
 cotocoa_array_view cotocoa_view_f64(const double *data, int ndim,

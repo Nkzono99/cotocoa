@@ -1,5 +1,8 @@
+import os
 import sys
 import numpy as np
+if os.environ.get('COTOCOA_TEST_START') == 'fails' and sys.argv[1] == 'viewer':
+    raise ImportError('before MPI has started')
 from cotocoa import Context
 import export_cases as cases
 

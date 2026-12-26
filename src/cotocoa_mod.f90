@@ -4,7 +4,7 @@ module cotocoa
   private
   public :: ctca_context, ctca_message, ctca_status, ctca_ticket, ctca_assembler
   public :: ctca_column, ctca_row_filter, ctca_column_of
-  public :: ctca_launch_rank, ctca_launch_size, ctca_exec
+  public :: ctca_launch_rank, ctca_launch_size, ctca_launch
   integer, parameter, public :: COTOCOA_FLOAT64=1, COTOCOA_FLOAT32=2, COTOCOA_INT32=3
   integer, parameter, public :: COTOCOA_STREAM=0, COTOCOA_TASK=1
   integer, parameter, public :: COTOCOA_ALL=0, COTOCOA_LATEST=1
@@ -411,7 +411,7 @@ module cotocoa
       import
       integer(c_int) :: size
     end function
-    function c_exec(command, error) bind(c, name='cotocoa_exec') result(rc)
+    function c_exec(command, error) bind(c, name='cotocoa_launch') result(rc)
       import
       character(c_char), intent(in) :: command(*)
       type(c_error), intent(out) :: error
@@ -556,8 +556,9 @@ contains
     call report(rc, error, self%handle, status)
   end subroutine
 
-  !> Replace this process, before MPI_Init, by another program; returns only on failure.
-  subroutine ctca_exec(command, status)
+  !> Before MPI_Init: run another program in the place of this process. Returns only if nothing was started; a command
+  !> that fails ends the job.
+  subroutine ctca_launch(command, status)
     character(len=*), intent(in) :: command
     type(ctca_status), optional, intent(out) :: status
     type(c_error) :: error

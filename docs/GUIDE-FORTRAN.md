@@ -400,7 +400,7 @@ end if
 | `message%complete([status])` | 完了を通知する |
 | `ticket%test([status])`・`ticket%wait([status])`・`ticket%release()` | 完了したか調べる・完了を待つ・控えを手放す |
 | `assembler%open`・`push`・`finish`・`close` | [分割された配列をまとめる](ASSEMBLY.md) |
-| `ctca_launch_rank()`・`ctca_launch_size()`・`ctca_exec(command [, status])` | [相手のプログラムを自分で起動する](RUNNING.md#1つの実行ファイルから起動する) |
+| `ctca_launch_rank()`・`ctca_launch_size()`・`ctca_launch(command [, status])` | [相手のプログラムを自分で起動する](RUNNING.md#1つの実行ファイルから起動する) |
 
 `submit`・`borrow`・`submit_borrow` では `step` を省略でき、省略時は0になります。
 

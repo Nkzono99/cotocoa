@@ -84,7 +84,7 @@ MPIを初期化する前に使います（[1つの実行ファイルから起動
 | --- | --- | --- | --- |
 | 起動されたジョブの中での番号 | `ctca_launch_rank()` | `cotocoa_launch_rank()` | なし |
 | 起動されたジョブのプロセス数 | `ctca_launch_size()` | `cotocoa_launch_size()` | なし |
-| 別のコマンドに置き換わる | `ctca_exec(command)` | `cotocoa_exec(command, &error)` | なし |
+| このプロセスの場所で別のコマンドを動かす | `ctca_launch(command)` | `cotocoa_launch(command, &error)` | なし |
 
 ## 渡せる配列
 

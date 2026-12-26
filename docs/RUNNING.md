@@ -242,7 +242,7 @@ program simulation
 
   ! MPI_Init と ctx%open より前に呼ぶ
   if (ctca_launch_rank() >= ctca_launch_size() - viewers) then
-    call ctca_exec('python viewer.py')           ! 受け手に置き換わる。成功すれば戻らない
+    call ctca_launch('python viewer.py')           ! 受け手になる。始められれば戻らない
   end if
 
   call ctx%open('simulation', plan=...)
@@ -256,7 +256,7 @@ mpiexec -n 3 ./simulation        # 2プロセスがシミュレーション、1�
 | --- | --- | --- |
 | `ctca_launch_rank()` | `cotocoa_launch_rank()` | 起動されたジョブの中での、自分のプロセス番号 |
 | `ctca_launch_size()` | `cotocoa_launch_size()` | 起動されたジョブのプロセス数 |
-| `ctca_exec(command)` | `cotocoa_exec(command, &error)` | このプロセスを、別のコマンドに置き換える。`command` はシェルのコマンドライン |
+| `ctca_launch(command)` | `cotocoa_launch(command, &error)` | このプロセスの場所で、別のコマンドを動かす。`command` はシェルのコマンドライン。コマンドが0以外で終わると、ジョブ全体を止める |
 
 番号と数は、`mpiexec` や `srun` が設定する環境変数から調べます。分からないときは−1になります。
 どちらも、MPIを初期化する前に使うためのものです。

@@ -179,6 +179,10 @@ def launch():
     execute('launch-plan-from-a-program', _launch_command('slurm', steps, OUTPUT, 8, 'plan'), env)
     execute('launch-one-executable', ['srun', '--kill-on-bad-exit=1', '-n', '6', str(BUILD/'tests/selfstart_c'), '5',
                                       f'{sys.executable} {ROOT/"tests/export.py"} viewer'], env)
+    # Without a launcher that ends the job, the other ranks would wait in MPI_Init.
+    execute('launch-one-executable-fails', ['srun', '--kill-on-bad-exit=0', '-n', '6', str(BUILD/'tests/selfstart_c'), '5',
+                                            f'{sys.executable} {ROOT/"tests/export.py"} viewer'],
+            {**env, 'COTOCOA_TEST_START': 'fails'}, failure='ended with exit code 1', timeout=60)
     execute('launch-no-plan', _launch_command('slurm', steps, OUTPUT, 8, 'none'), failure='no program brought a plan')
     path = OUTPUT/'launch-probe.yaml'
     plan = OUTPUT/'launch-probe-run/cotocoa.plan'
