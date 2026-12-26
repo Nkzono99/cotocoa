@@ -26,7 +26,7 @@ typedef struct { int64_t first[3], count[3]; } share;
 typedef struct { int64_t node[3], point; double weight; } term;
 
 typedef struct {
-    double *values;     /* rows one after the other, in the wire type */
+    char *values;       /* columns one after the other, each with room for `capacity` rows, in the wire type */
     size_t used, capacity;
 } lane;
 
@@ -716,14 +716,39 @@ static uint64_t scatter(uint64_t v)
     v^=v>>27; v*=UINT64_C(0x94d049bb133111eb);
     return v^v>>31;
 }
-/* Values of the wire type per row: an id takes 64 bits, and keeps all of them. */
+/* Whether a number divides others, without a division for each of them: exactly its multiples,
+ * times the inverse of its odd part modulo 2^64 and rotated by its zero bits, stay below the limit. */
+typedef struct { uint64_t inverse,limit; int zeros; } divisor;
+static divisor divisor_of(uint64_t n)
+{
+    divisor d={.limit=UINT64_MAX/n};
+    while(!(n&1)) { n>>=1; ++d.zeros; }
+    d.inverse=n;
+    for(int bits=3;bits<64;bits*=2) d.inverse*=2-n*d.inverse;
+    return d;
+}
+static int divides(const divisor *d,uint64_t v) { v*=d->inverse; return (v>>d->zeros|v<<(-d->zeros&63))<=d->limit; }
+/* Rows travel by column. Values of the wire type per row: an id takes 64 bits, and keeps
+ * all of them. column_at: the first byte of a column among those of a number of rows. */
 static size_t row_width(int64_t columns,int64_t id,int wire) { return (size_t)columns+(id>=0 && wire==COTOCOA_FLOAT32); }
+static size_t column_at(int64_t j,int64_t id,int wire,size_t rows) { return row_width(j,id<j ? id : -1,wire)*rows*ctco_itemsize(wire); }
+static size_t column_size(int64_t j,int64_t id,int wire) { return j==id ? 8 : ctco_itemsize(wire); }
 static int keep_within(const cotocoa_column *c,double low,double high,int64_t first,int *index,int n)
 {
     double v[BLOCK]; int kept=0;
     gather(c,first,index,n,v);
     for(int i=0;i<n;++i) { index[kept]=index[i]; kept+=v[i]>=low && v[i]<=high; }
     return kept;
+}
+/* Room for another block; the capacity stays a multiple of it, so that every column is aligned. */
+static int grow_lane(const export *e,lane *l)
+{
+    size_t capacity=l->capacity+(l->capacity/(2*BLOCK)+1)*BLOCK;
+    char *grown=malloc(capacity*row_width(e->column_count,e->id_output,e->wire)*ctco_itemsize(e->wire));
+    if(!grown) return 0;
+    for(int j=0;j<e->column_count && l->used;++j)
+        memcpy(grown+column_at(j,e->id_output,e->wire,capacity),l->values+column_at(j,e->id_output,e->wire,l->capacity),l->used*column_size(j,e->id_output,e->wire));
+    free(l->values); l->values=grown; l->capacity=capacity; return 1;
 }
 int cotocoa_rows_scan(cotocoa_context *ctx,const char *name,int number,int64_t first,int64_t count,cotocoa_error *error)
 {
@@ -734,7 +759,7 @@ int cotocoa_rows_scan(cotocoa_context *ctx,const char *name,int number,int64_t f
     if(number<0 || (q->used && number>=q->lane_count)) return ctco_fail(error,COTOCOA_INVALID,"rows_scan %s: lane %d does not exist",name,number);
     for(int k=0;k<x->count;++k) {
         export *e=&x->list[k]; if(e->port!=at || !e->active) continue;
-        const ctco_extract *t=&connection_of(ctx,e)->extract; lane *l=&e->lanes[number];
+        const ctco_extract *t=&connection_of(ctx,e)->extract; lane *l=&e->lanes[number]; const divisor sample=divisor_of((uint64_t)t->sample);
         for(int64_t start=first;start<first+count;start+=BLOCK) {
             int index[BLOCK],n=(int)(first+count-start<BLOCK ? first+count-start : BLOCK);
             for(int i=0;i<n;++i) index[i]=i;
@@ -744,31 +769,20 @@ int cotocoa_rows_scan(cotocoa_context *ctx,const char *name,int number,int64_t f
                 if(q->id_column<0) { for(int i=0;i<n;++i) if((start+i)%t->sample==0) index[kept++]=i; }
                 else {
                     int64_t id[BLOCK]; gather_ids(&q->now[q->id_column],start,index,n,id);
-                    for(int i=0;i<n;++i) { index[kept]=i; kept+=scatter((uint64_t)id[i])%(uint64_t)t->sample==0; }
+                    for(int i=0;i<n;++i) { index[kept]=i; kept+=divides(&sample,scatter((uint64_t)id[i])); }
                 }
                 n=kept;
             }
             for(int f=0;f<q->filter_count && n;++f) n=keep_within(&q->filters[f].column,q->filters[f].low,q->filters[f].high,start,index,n);
             for(int r=0;r<t->range_count && n;++r) n=keep_within(&q->now[e->range_column[r]],t->ranges[r].low,t->ranges[r].high,start,index,n);
             if(!n) continue;
-            size_t width=row_width(e->column_count,e->id_output,e->wire),unit=ctco_itemsize(e->wire);
-            if(l->used+(size_t)n>l->capacity) {
-                size_t capacity=l->capacity+l->capacity/2+BLOCK; if(capacity<l->used+(size_t)n) capacity=l->used+(size_t)n;
-                void *grown=realloc(l->values,capacity*width*unit);
-                if(!grown) return ctco_fail(error,COTOCOA_MEMORY,"rows_scan %s: cannot allocate %zu rows",name,capacity);
-                l->values=grown; l->capacity=capacity;
-            }
-            char *to=(char *)l->values+l->used*width*unit;
+            if(l->used+(size_t)n>l->capacity && !grow_lane(e,l)) return ctco_fail(error,COTOCOA_MEMORY,"rows_scan %s: cannot allocate %zu rows",name,l->used+(size_t)n);
             for(int j=0;j<e->column_count;++j) {
-                if(j==e->id_output) {
-                    int64_t id[BLOCK]; gather_ids(&q->now[e->columns[j]],start,index,n,id);
-                    for(int i=0;i<n;++i) memcpy(to+(size_t)i*width*unit,&id[i],8);
-                    to+=8; continue;
-                }
-                double v[BLOCK]; gather(&q->now[e->columns[j]],start,index,n,v);
-                if(e->wire==COTOCOA_FLOAT64) for(int i=0;i<n;++i) ((double *)to)[(size_t)i*width]=v[i];
-                else for(int i=0;i<n;++i) ((float *)to)[(size_t)i*width]=(float)v[i];
-                to+=unit;
+                const cotocoa_column *c=&q->now[e->columns[j]];
+                char *to=l->values+column_at(j,e->id_output,e->wire,l->capacity)+l->used*column_size(j,e->id_output,e->wire);
+                if(j==e->id_output) gather_ids(c,start,index,n,(int64_t *)to);
+                else if(e->wire==COTOCOA_FLOAT64) gather(c,start,index,n,(double *)to);
+                else { double v[BLOCK]; gather(c,start,index,n,v); for(int i=0;i<n;++i) ((float *)to)[i]=(float)v[i]; }
             }
             l->used+=(size_t)n;
         }
@@ -786,12 +800,16 @@ int cotocoa_publish_rows(cotocoa_context *ctx,const char *name,const cotocoa_sen
         if(e->port!=number || !activate(ctx,e,o->step)) continue;
         if(e->packed) return ctco_fail(error,COTOCOA_STATE,"publish_rows %s: step %lld was published before",name,(long long)o->step);
         ctco_slot *s=frame_slot(ctx,e);
-        size_t rows=0,width=row_width(e->column_count,e->id_output,e->wire),row=width*ctco_itemsize(e->wire);
+        size_t rows=0,width=row_width(e->column_count,e->id_output,e->wire);
         for(int l=0;l<e->lane_count;++l) rows+=e->lanes[l].used;
         if(rows>(size_t)INT_MAX/width) return ctco_fail(error,COTOCOA_INVALID,"publish_rows %s: %zu rows on one rank are too many",name,rows);
-        if(!ctco_reserve(ctx,e->connection,e->slot,rows*row)) return ctco_fail(error,COTOCOA_MEMORY,"publish_rows %s: cannot allocate %zu rows",name,rows);
+        if(!ctco_reserve(ctx,e->connection,e->slot,rows*width*ctco_itemsize(e->wire))) return ctco_fail(error,COTOCOA_MEMORY,"publish_rows %s: cannot allocate %zu rows",name,rows);
         char *to=s->buffer;
-        for(int l=0;l<e->lane_count;++l) if(e->lanes[l].used) { memcpy(to,e->lanes[l].values,e->lanes[l].used*row); to+=e->lanes[l].used*row; e->lanes[l].used=0; }
+        for(int j=0;j<e->column_count;++j) for(int i=0;i<e->lane_count;++i) if(e->lanes[i].used) {
+            const lane *l=&e->lanes[i]; size_t bytes=l->used*column_size(j,e->id_output,e->wire);
+            memcpy(to,l->values+column_at(j,e->id_output,e->wire,l->capacity),bytes); to+=bytes;
+        }
+        for(int l=0;l<e->lane_count;++l) e->lanes[l].used=0;
         e->row_elements=(int64_t)(rows*width);
         frame_done(ctx,e,o);
     }
@@ -946,7 +964,6 @@ static void receive_grid(cotocoa_context *ctx,const ctco_notice *notice,ctco_ori
     if(w[D_REDUCE]==CTCO_MEAN) for(int64_t i=0;i<elements;++i) sum[i]/=(double)w[D_REDUCED_POINTS];
     store(data,(int)w[D_DTYPE],sum,elements); free(sum);
 }
-/* Rows arrive one after the other from each rank; the frame holds them by column. */
 static void receive_rows(cotocoa_context *ctx,const ctco_notice *notice,ctco_origin *o,cotocoa_message *message)
 {
     int connection=notice->connection;
@@ -977,19 +994,12 @@ static void receive_rows(cotocoa_context *ctx,const ctco_notice *notice,ctco_ori
             if(q[8]>=0) own=shared_share(ctx,notice,q,(size_t)counts[r]*unit);
             else MPI_Mrecv(part,counts[r],ctco_mpi_type(wire),&pending[r],MPI_STATUS_IGNORE);
             int64_t n=counts[r]/width;
-            const char *from=own ? own : part;
             for(int64_t j=0;j<columns;++j) {
-                double *wide=(double *)message->data+j*rows+at; float *narrow=(float *)message->data+j*rows+at;
-                if(j==id) {
-                    for(int64_t i=0;i<n;++i) {
-                        int64_t v; memcpy(&v,from+(size_t)(i*width)*unit,8); message->ids[at+i]=v;
-                        if(wire==COTOCOA_FLOAT64) wide[i]=(double)v; else narrow[i]=(float)v;
-                    }
-                    from+=8; continue;
-                }
-                if(wire==COTOCOA_FLOAT64) for(int64_t i=0;i<n;++i) wide[i]=((const double *)from)[i*width];
-                else for(int64_t i=0;i<n;++i) narrow[i]=((const float *)from)[i*width];
-                from+=unit;
+                const char *from=(own ? own : part)+column_at(j,id,wire,(size_t)n); char *to=(char *)message->data+(size_t)(j*rows+at)*unit;
+                if(j!=id) { memcpy(to,from,(size_t)n*unit); continue; }
+                int64_t *v=message->ids+at; memcpy(v,from,(size_t)n*8);
+                if(wire==COTOCOA_FLOAT64) for(int64_t i=0;i<n;++i) ((double *)to)[i]=(double)v[i];
+                else for(int64_t i=0;i<n;++i) ((float *)to)[i]=(float)v[i];
             }
             if(own) ctco_mark_taken(own,notice->sequence);
             at+=n;
