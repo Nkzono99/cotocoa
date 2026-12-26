@@ -1,8 +1,9 @@
 /* Data export: the ranks of a program publish what they own, and every connection
  * takes the part it was configured for.
  *
- * Each rank packs only its own share and sends it straight to the consumer, which
- * puts the shares together; nothing is gathered inside the program. Rank 0 also
+ * Each rank packs only its own share and sends it straight to the consumer (on the same
+ * node it leaves it in shared memory), which puts the shares together; nothing is
+ * gathered inside the program. Rank 0 also
  * sends the notice of the frame and keeps count of how many the consumer still has.
  * The ranks agree on a frame without waiting for each other where that is possible:
  * whether a `latest` connection has room is decided one step ahead, and the value of
@@ -13,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define BLOCK 512       /* rows examined at a time */
 
@@ -243,20 +245,21 @@ static int choose_grid(cotocoa_context *ctx,export *e,const cotocoa_grid *g,char
 enum { D_FORM, D_DTYPE, D_WIRE, D_COMBINE, D_REDUCE, D_NDIM, D_SHAPE, D_AXES=D_SHAPE+3, D_UNITS=D_AXES+24, D_TIME_UNIT=D_UNITS+8,
        D_GRID_NDIM=D_TIME_UNIT+8, D_GRID_SHAPE, D_GRID_AXES=D_GRID_SHAPE+3, D_LOW=D_GRID_AXES+24, D_STRIDE=D_LOW+3, D_COUNT=D_STRIDE+3,
        D_REDUCED=D_COUNT+3, D_REDUCED_POINTS=D_REDUCED+3, D_POINTS, D_COLUMN_COUNT, D_ID, D_PARTS, D_HEAD };
-enum { PART_WORDS=7 };  /* rank, offset, shape */
+enum { PART_WORDS=9 };  /* rank, offset, shape, process and file of the shared slots (-1: it sends messages) */
 
 /* Kept until the first frame: a consumer that gets none does not ask for it. */
 static void build_definition(cotocoa_context *ctx,export *e,const port *q,char out_axes[3][64])
 {
     ctco_connection *c=connection_of(ctx,e); ctco_extract *x=&c->extract;
-    int64_t part[PART_WORDS]={ctx->rank}; int parts=0;
+    int64_t part[PART_WORDS]={ctx->rank}; int parts=0,fd=ctx->routes[e->connection].fd;
     for(int d=0;d<3;++d) { part[1+d]=e->part_offset[d]; part[4+d]=e->part_shape[d]; }
+    part[7]=getpid(); part[8]=ctx->near[c->consumer][0] ? fd : -1;
     if(!e->contributes) part[0]=-1;
     int64_t *all=NULL;
     if(ctx->rank==0 && !(all=malloc((size_t)ctx->ranks*sizeof(part)))) ctco_fatal(ctx,"cannot allocate the definition of %s",c->name);
     MPI_Gather(part,PART_WORDS,MPI_INT64_T,all,PART_WORDS,MPI_INT64_T,0,ctx->agree_comm);
     if(ctx->rank!=0) return;
-    for(int r=0;r<ctx->ranks;++r) if(all[r*PART_WORDS]>=0 && q->form==COTOCOA_GRID)
+    for(int r=0;r<ctx->ranks;++r) if(all[r*PART_WORDS]>=0)
         memmove(&all[PART_WORDS*parts++],&all[PART_WORDS*r],sizeof(part));
     size_t words=D_HEAD+(size_t)parts*PART_WORDS+(size_t)x->point_count*3+(size_t)e->column_count*8;
     if(words>INT_MAX) ctco_fatal(ctx,"%s has too many parts",c->name);
@@ -284,7 +287,7 @@ static void allocate_parts(cotocoa_context *ctx,export *e,const char *name,cotoc
     if(total>INT_MAX) { *rc=ctco_fail(error,COTOCOA_INVALID,"connection %s: a frame has %.3g elements, more than %d; select a region or a stride",name,total,INT_MAX); return; }
     if(!e->contributes) return;
     for(int s=0;s<ctx->plan.connections[e->connection].slots;++s)
-        if(!ctco_reserve(&ctx->routes[e->connection].slots[s],(size_t)e->part_elements*ctco_itemsize(e->wire)))
+        if(!ctco_reserve(ctx,e->connection,s,(size_t)e->part_elements*ctco_itemsize(e->wire)))
             ctco_fatal(ctx,"%s: cannot allocate send buffers",name);
 }
 int cotocoa_define_grid(cotocoa_context *ctx,const char *name,const cotocoa_grid *grid,cotocoa_error *error)
@@ -388,6 +391,9 @@ static int check_ports(cotocoa_context *ctx,struct ctco_exports *x,cotocoa_error
 static int on_schedule(const ctco_extract *x,int64_t step)
 { return step>=x->start && step<=x->stop && (step-x->start)%x->every==0; }
 
+/* Whether the consumer reads this rank's slots in place. */
+static int shares_memory(const cotocoa_context *ctx,const export *e)
+{ return ctx->routes[e->connection].fd>=0 && ctx->near[ctx->plan.connections[e->connection].consumer][0]; }
 static void send_frame(cotocoa_context *ctx,export *e,const port *q)
 {
     ctco_route *r=&ctx->routes[e->connection]; ctco_slot *s=&r->slots[e->slot];
@@ -395,7 +401,8 @@ static void send_frame(cotocoa_context *ctx,export *e,const port *q)
         MPI_Isend(e->definition,e->definition_words,MPI_INT64_T,ctco_consumer_rank(ctx,e->connection),TAG_PAYLOAD+e->connection,ctx->data_comm,&e->definition_request);
     if(e->contributes) {
         int64_t n=q->form==COTOCOA_ROWS ? e->row_elements : e->part_elements;
-        MPI_Isend(s->buffer,(int)n,ctco_mpi_type(e->wire),ctco_consumer_rank(ctx,e->connection),TAG_PAYLOAD+e->connection,ctx->data_comm,&s->requests[0]);
+        if(shares_memory(ctx,e)) { ctco_mark_of(s->buffer)->bytes=n*(int64_t)ctco_itemsize(e->wire); ctco_mark_written(s->buffer,r->sequence); }
+        else MPI_Isend(s->buffer,(int)n,ctco_mpi_type(e->wire),ctco_consumer_rank(ctx,e->connection),TAG_PAYLOAD+e->connection,ctx->data_comm,&s->requests[0]);
     }
     if(ctx->rank!=0) return;
     ctco_notice *n=&s->notice; memset(n,0,sizeof(*n));
@@ -467,6 +474,18 @@ static int activate(cotocoa_context *ctx,export *e,int64_t step)
     }
     return e->active=1;
 }
+/* Wait until this rank's share in the slot is gone. The others may need frames from this
+ * rank before that, whose triggers it does not know yet. */
+static void wait_share(cotocoa_context *ctx,export *e,ctco_slot *s)
+{
+    double started=MPI_Wtime();
+    for(int gone=0;;) {
+        MPI_Test(&s->requests[0],&gone,MPI_STATUS_IGNORE);
+        if(gone && (!shares_memory(ctx,e) || !s->buffer || ctco_mark_gone(s->buffer))) return;
+        int there; MPI_Iprobe(MPI_ANY_SOURCE,TAG_DONE,ctx->data_comm,&there,MPI_STATUS_IGNORE);     /* lets MPI work */
+        progress(ctx); ctco_guard("payload",started);
+    }
+}
 /* The slot for this frame. Rank 0 waits until the consumer has completed the frame
  * that used it last, the others only until their own share of it has left. */
 static ctco_slot *frame_slot(cotocoa_context *ctx,export *e)
@@ -476,7 +495,7 @@ static ctco_slot *frame_slot(cotocoa_context *ctx,export *e)
     if(ctx->rank==0) { e->slot=ctco_next_slot(ctx,e->connection); s=&r->slots[e->slot]; }
     else {
         e->slot=r->next_slot; s=&r->slots[e->slot]; r->next_slot=(e->slot+1)%connection_of(ctx,e)->slots;
-        ctco_wait_request(&s->requests[0],"payload");
+        wait_share(ctx,e,s);
     }
     return s;
 }
@@ -771,7 +790,7 @@ int cotocoa_publish_rows(cotocoa_context *ctx,const char *name,const cotocoa_sen
         size_t rows=0,width=row_width(e->column_count,e->id_output,e->wire),row=width*ctco_itemsize(e->wire);
         for(int l=0;l<e->lane_count;++l) rows+=e->lanes[l].used;
         if(rows>(size_t)INT_MAX/width) return ctco_fail(error,COTOCOA_INVALID,"publish_rows %s: %zu rows on one rank are too many",name,rows);
-        if(!ctco_reserve(s,rows*row)) return ctco_fail(error,COTOCOA_MEMORY,"publish_rows %s: cannot allocate %zu rows",name,rows);
+        if(!ctco_reserve(ctx,e->connection,e->slot,rows*row)) return ctco_fail(error,COTOCOA_MEMORY,"publish_rows %s: cannot allocate %zu rows",name,rows);
         char *to=s->buffer;
         for(int l=0;l<e->lane_count;++l) if(e->lanes[l].used) { memcpy(to,e->lanes[l].values,e->lanes[l].used*row); to+=e->lanes[l].used*row; e->lanes[l].used=0; }
         e->row_elements=(int64_t)(rows*width);
@@ -788,7 +807,7 @@ void ctco_exports_finish(cotocoa_context *ctx)
         finish_trigger(ctx,e);
         if(e->deciding) ctco_wait_request(&e->decision_request,"room for a frame");
         ctco_wait_request(&e->definition_request,"definition");
-        if(ctx->rank!=0) for(int s=0;s<ctx->plan.connections[e->connection].slots;++s) ctco_wait_request(&r->slots[s].requests[0],"payload");
+        if(ctx->rank!=0) for(int s=0;s<ctx->plan.connections[e->connection].slots;++s) wait_share(ctx,e,&r->slots[s]);
     }
 }
 void ctco_exports_free(cotocoa_context *ctx)
@@ -839,7 +858,7 @@ static ctco_origin *receive_definition(cotocoa_context *ctx,int connection)
     if(ctx->rank==0 && w[D_FORM]==COTOCOA_GRID) {
         int64_t total=0;
         o->requests=malloc((size_t)(parts ? parts : 1)*sizeof(MPI_Request));
-        for(int p=0;p<parts;++p) { const int64_t *n=&w[D_HEAD+p*PART_WORDS+4]; total+=n[0]*n[1]*n[2]; }
+        for(int p=0;p<parts;++p) { const int64_t *q=&w[D_HEAD+p*PART_WORDS]; if(q[8]<0) total+=q[4]*q[5]*q[6]; }
         if(w[D_COMBINE]) o->shares=malloc((size_t)(total ? total : 1)*sizeof(double));
         else {
             o->types=malloc((size_t)(parts ? parts : 1)*sizeof(MPI_Datatype));
@@ -854,6 +873,9 @@ static ctco_origin *receive_definition(cotocoa_context *ctx,int connection)
     }
     return o;
 }
+/* A rank that only looks at shared memory must still let MPI work: others may wait for its messages. */
+static void progress_mpi(cotocoa_context *ctx)
+{ int there; MPI_Iprobe(MPI_ANY_SOURCE,TAG_NOTICE,ctx->data_comm,&there,MPI_STATUS_IGNORE); }
 static void wait_parts(cotocoa_context *ctx,MPI_Request *requests,int n)
 {
     double started=MPI_Wtime(); int done=0;
@@ -870,15 +892,45 @@ static void store(void *to,int dtype,const double *from,int64_t n)
     else if(dtype==COTOCOA_FLOAT32) for(int64_t i=0;i<n;++i) ((float *)to)[i]=(float)from[i];
     else for(int64_t i=0;i<n;++i) ((int32_t *)to)[i]=(int32_t)lround(from[i]);
 }
-static void receive_grid(cotocoa_context *ctx,int connection,ctco_origin *o,void *data,int64_t elements)
+/* The share of a rank in the slot of this frame, or NULL if it is not there or already taken. */
+static char *shared_share(cotocoa_context *ctx,const ctco_notice *n,const int64_t *part,size_t bytes)
 {
-    const int64_t *w=o->words; int parts=(int)w[D_PARTS],first=ctx->plan.programs[ctx->plan.connections[connection].producer].first;
+    char *data=ctco_view(ctx,n->connection,(int)part[0],n->slot,(int)part[7],(int)part[8],bytes);
+    return ctco_mark_ready(data,n->sequence) ? data : NULL;
+}
+static char *wait_shared(cotocoa_context *ctx,const ctco_notice *n,const int64_t *part,size_t bytes)
+{
+    char *data; double started=MPI_Wtime();
+    while(!(data=shared_share(ctx,n,part,bytes))) { progress_mpi(ctx); ctco_guard("parts of a frame",started); }
+    return data;
+}
+/* Copy the shares that lie in shared memory to their places, in the order in which they come. */
+static void take_shares(cotocoa_context *ctx,const ctco_notice *n,const int64_t *w,char *frame,int shared,int messages)
+{
+    size_t unit=ctco_itemsize((int)w[D_WIRE]); double started=MPI_Wtime();
+    while(shared) {
+        int before=shared;
+        for(int p=0;p<(int)w[D_PARTS];++p) {
+            const int64_t *q=&w[D_HEAD+p*PART_WORDS]; if(q[8]<0) continue;
+            char *from=shared_share(ctx,n,q,(size_t)(q[4]*q[5]*q[6])*unit); if(!from) continue;
+            ctco_place(frame,&w[D_SHAPE],&q[1],&q[4],from,unit); ctco_mark_taken(from,n->sequence); --shared;
+            if(messages) progress_mpi(ctx);
+        }
+        if(shared==before) { progress_mpi(ctx); ctco_guard("parts of a frame",started); }
+    }
+}
+static void receive_grid(cotocoa_context *ctx,const ctco_notice *notice,ctco_origin *o,void *data)
+{
+    int connection=notice->connection; int64_t elements=notice->elements;
+    const int64_t *w=o->words; int parts=(int)w[D_PARTS],first=ctx->plan.programs[ctx->plan.connections[connection].producer].first,shared=0;
     double *share=o->shares;
     for(int p=0;p<parts;++p) {
         const int64_t *q=&w[D_HEAD+p*PART_WORDS]; int from=first+(int)q[0]; int64_t n=q[4]*q[5]*q[6];
-        if(o->types) MPI_Irecv(data,1,o->types[p],from,TAG_PAYLOAD+connection,ctx->data_comm,&o->requests[p]);
+        if(q[8]>=0) { o->requests[p]=MPI_REQUEST_NULL; ++shared; }
+        else if(o->types) MPI_Irecv(data,1,o->types[p],from,TAG_PAYLOAD+connection,ctx->data_comm,&o->requests[p]);
         else { MPI_Irecv(share,(int)n,MPI_DOUBLE,from,TAG_PAYLOAD+connection,ctx->data_comm,&o->requests[p]); share+=n; }
     }
+    if(o->types) take_shares(ctx,notice,w,data,shared,shared<parts);
     wait_parts(ctx,o->requests,parts);
     if(o->types) return;
     int op=(int)w[D_COMBINE]; double *sum=malloc((size_t)elements*sizeof(double));
@@ -886,17 +938,19 @@ static void receive_grid(cotocoa_context *ctx,int connection,ctco_origin *o,void
     for(int64_t i=0;i<elements;++i) sum[i]=neutral(op);
     share=o->shares;    /* in the order of the ranks, so that a sum does not depend on their timing */
     for(int p=0;p<parts;++p) {
-        const int64_t *q=&w[D_HEAD+p*PART_WORDS];
-        for(int64_t k=0;k<q[6];++k) for(int64_t j=0;j<q[5];++j) {
-            fold_line(sum+((k+q[3])*w[D_SHAPE+1]+j+q[2])*w[D_SHAPE]+q[1],1,op,(const char *)share,COTOCOA_FLOAT64,8,q[4]); share+=q[4];
-        }
+        const int64_t *q=&w[D_HEAD+p*PART_WORDS]; int64_t n=q[4]*q[5]*q[6];
+        char *own=q[8]>=0 ? wait_shared(ctx,notice,q,(size_t)n*8) : NULL; const double *from=own ? (const double *)own : share;
+        for(int64_t k=0;k<q[6];++k) for(int64_t j=0;j<q[5];++j,from+=q[4])
+            fold_line(sum+((k+q[3])*w[D_SHAPE+1]+j+q[2])*w[D_SHAPE]+q[1],1,op,(const char *)from,COTOCOA_FLOAT64,8,q[4]);
+        if(own) ctco_mark_taken(own,notice->sequence); else share+=n;
     }
     if(w[D_REDUCE]==CTCO_MEAN) for(int64_t i=0;i<elements;++i) sum[i]/=(double)w[D_REDUCED_POINTS];
     store(data,(int)w[D_DTYPE],sum,elements); free(sum);
 }
 /* Rows arrive one after the other from each rank; the frame holds them by column. */
-static void receive_rows(cotocoa_context *ctx,int connection,ctco_origin *o,cotocoa_message *message)
+static void receive_rows(cotocoa_context *ctx,const ctco_notice *notice,ctco_origin *o,cotocoa_message *message)
 {
+    int connection=notice->connection;
     const int64_t *w=o->words; int wire=(int)w[D_WIRE]; int64_t columns=w[D_COLUMN_COUNT],id=w[D_ID],width=(int64_t)row_width(columns,id,wire),rows=0; size_t unit=ctco_itemsize(wire);
     ctco_program *a=&ctx->plan.programs[ctx->plan.connections[connection].producer];
     if(ctx->rank==0) {
@@ -904,13 +958,14 @@ static void receive_rows(cotocoa_context *ctx,int connection,ctco_origin *o,coto
         if(!counts || !pending) ctco_fatal(ctx,"cannot allocate a frame of rows");
         double started=MPI_Wtime(); int64_t largest=0;
         for(int r=0;r<a->ranks;++r) {
-            MPI_Status status; int there=0;
-            for(;;) {
+            MPI_Status status; int there=0; const int64_t *q=&w[D_HEAD+r*PART_WORDS];
+            if(q[8]>=0) counts[r]=(int)(ctco_mark_of(wait_shared(ctx,notice,q,0))->bytes/(int64_t)unit);
+            else for(;;) {
                 MPI_Improbe(a->first+r,TAG_PAYLOAD+connection,ctx->data_comm,&there,&pending[r],&status);
-                if(there) break;
+                if(there) { MPI_Get_count(&status,ctco_mpi_type(wire),&counts[r]); break; }
                 ctco_guard("rows",started);
             }
-            MPI_Get_count(&status,ctco_mpi_type(wire),&counts[r]); rows+=counts[r]/width; if(counts[r]>largest) largest=counts[r];
+            rows+=counts[r]/width; if(counts[r]>largest) largest=counts[r];
         }
         if(rows>INT_MAX/width) ctco_fatal(ctx,"%s: a frame has %lld rows, too many; use sample or a selection",message->metadata.name,(long long)rows);
         message->data=malloc((size_t)(rows ? rows*columns : 1)*unit);
@@ -919,9 +974,11 @@ static void receive_rows(cotocoa_context *ctx,int connection,ctco_origin *o,coto
         if(!message->data || !part || (id>=0 && !message->ids)) ctco_fatal(ctx,"cannot allocate %lld rows",(long long)rows);
         int64_t at=0;
         for(int r=0;r<a->ranks;++r) {
-            MPI_Mrecv(part,counts[r],ctco_mpi_type(wire),&pending[r],MPI_STATUS_IGNORE);
+            const int64_t *q=&w[D_HEAD+r*PART_WORDS]; char *own=NULL;
+            if(q[8]>=0) own=shared_share(ctx,notice,q,(size_t)counts[r]*unit);
+            else MPI_Mrecv(part,counts[r],ctco_mpi_type(wire),&pending[r],MPI_STATUS_IGNORE);
             int64_t n=counts[r]/width;
-            const char *from=part;
+            const char *from=own ? own : part;
             for(int64_t j=0;j<columns;++j) {
                 double *wide=(double *)message->data+j*rows+at; float *narrow=(float *)message->data+j*rows+at;
                 if(j==id) {
@@ -935,6 +992,7 @@ static void receive_rows(cotocoa_context *ctx,int connection,ctco_origin *o,coto
                 else for(int64_t i=0;i<n;++i) narrow[i]=((const float *)from)[i*width];
                 from+=unit;
             }
+            if(own) ctco_mark_taken(own,notice->sequence);
             at+=n;
         }
         free(part); free(pending); free(counts);
@@ -961,9 +1019,9 @@ void ctco_receive_frame(cotocoa_context *ctx,const ctco_notice *n,cotocoa_messag
     }
     if(!c->units[0]) memcpy(m->units,((const char *)&w[D_UNITS])[0] ? (const char *)&w[D_UNITS] : "1\0",((const char *)&w[D_UNITS])[0] ? 64 : 2);
     if(!c->time_unit[0]) memcpy(m->time_unit,((const char *)&w[D_TIME_UNIT])[0] ? (const char *)&w[D_TIME_UNIT] : "1\0",((const char *)&w[D_TIME_UNIT])[0] ? 64 : 2);
-    if(n->form==COTOCOA_ROWS) { receive_rows(ctx,n->connection,r->origin,message); return; }
+    if(n->form==COTOCOA_ROWS) { receive_rows(ctx,n,r->origin,message); return; }
     if(!(message->data=malloc((size_t)n->elements*ctco_itemsize(m->dtype)))) ctco_fatal(ctx,"cannot allocate a frame of %s",c->name);
-    if(ctx->rank==0) receive_grid(ctx,n->connection,r->origin,message->data,n->elements);
+    if(ctx->rank==0) receive_grid(ctx,n,r->origin,message->data);
     if(ctx->ranks>1) MPI_Bcast(message->data,(int)n->elements,ctco_mpi_type(m->dtype),0,ctx->comm);
 }
 int cotocoa_message_positions(const cotocoa_message *m,int axis,int64_t capacity,double *values,int64_t *count,cotocoa_error *error)

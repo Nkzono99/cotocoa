@@ -10,7 +10,7 @@ if(COTOCOA_ENABLE_FORTRAN)
 endif()
 
 add_library(cotocoa SHARED src/ctca.c src/ctca_f.c src/cotocoa.c src/cotocoa_plan.c src/cotocoa_export.c
-    src/cotocoa_assembly.c src/cotocoa_launch.c)
+    src/cotocoa_assembly.c src/cotocoa_launch.c src/cotocoa_shared.c)
 target_compile_features(cotocoa PRIVATE c_std_11)
 if(NOT WIN32)
     target_link_libraries(cotocoa PRIVATE m)

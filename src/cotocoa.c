@@ -10,7 +10,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define PROTOCOL 3
+#define PROTOCOL 4
 _Static_assert(sizeof(int)==4 && sizeof(float)==4 && sizeof(double)==8,
                "CoToCoA requires 32-bit int/float and 64-bit double");
 
@@ -209,24 +209,31 @@ static char *share_plan(cotocoa_context *ctx,const char *given)
     if(any) reject(ctx,"the programs of this job brought different plans");
     free(text); return shared;
 }
-/* Which ranks belong to which program, from the names they opened with. */
+typedef struct { int program,pid,fd,key; } identity;
+static const char *probe_name(char text[64],int rank,int key) { snprintf(text,64,"cotocoa-%d-%08x",rank,(unsigned)key); return text; }
+/* Which ranks belong to which program, from the names they opened with, and which
+ * consumers can read the memory of this rank. */
 static void find_layout(cotocoa_context *ctx,const char *name)
 {
-    ctco_plan *p=&ctx->plan; int mine=-1;
-    for(int i=0;i<p->program_count;++i) if(!strcmp(name,p->programs[i].name)) mine=i;
-    int *all=malloc((size_t)ctx->world_size*sizeof(int));
+    ctco_plan *p=&ctx->plan; identity mine={.program=-1,.fd=-1}; char probe[64];
+    for(int i=0;i<p->program_count;++i) if(!strcmp(name,p->programs[i].name)) mine.program=i;
+    if(mine.program>=0 && p->programs[mine.program].role==CTCO_CONSUMER) {
+        struct timespec t; clock_gettime(CLOCK_REALTIME,&t);
+        mine.pid=(int)getpid(); mine.key=(int)(t.tv_nsec^t.tv_sec);
+        ctx->probe=mine.fd=ctco_shared_file(probe_name(probe,ctx->world_rank,mine.key),1);
+    }
+    identity *all=malloc((size_t)ctx->world_size*sizeof(*all));
     if(!all) ctco_fatal(ctx,"cannot allocate the layout");
-    MPI_Allgather(&mine,1,MPI_INT,all,1,MPI_INT,MPI_COMM_WORLD);
-    if(mine<0) ctco_fatal(ctx,"program %s is not in the plan",name);
+    MPI_Allgather(&mine,(int)sizeof(mine),MPI_BYTE,all,(int)sizeof(mine),MPI_BYTE,MPI_COMM_WORLD);
+    if(mine.program<0) ctco_fatal(ctx,"program %s is not in the plan",name);
     int ranks[COTOCOA_MAX_PROGRAMS]={0};
     for(int r=0;r<ctx->world_size;++r) {
-        int i=all[r];
+        int i=all[r].program;
         if(i<0) continue;   /* that rank reports the error */
         if(!ranks[i]) p->programs[i].first=r;
-        else if(all[r-1]!=i) reject(ctx,"the ranks of program %s are not consecutive",p->programs[i].name);
+        else if(all[r-1].program!=i) reject(ctx,"the ranks of program %s are not consecutive",p->programs[i].name);
         ++ranks[i];
     }
-    free(all);
     for(int i=0;i<p->program_count;++i) {
         ctco_program *a=&p->programs[i];
         if(!ranks[i]) reject(ctx,"no rank opened as program %s; %d ranks were started",a->name,ctx->world_size);
@@ -234,7 +241,17 @@ static void find_layout(cotocoa_context *ctx,const char *name)
         if(a->group_size && ranks[i]%a->group_size) reject(ctx,"program %s: %d ranks are not a multiple of the group size %d",a->name,ranks[i],a->group_size);
         a->ranks=ranks[i]; if(!a->group_size) a->group_size=a->ranks;
     }
-    ctx->program=mine; ctx->role=p->programs[mine].role;
+    ctx->program=mine.program; ctx->role=p->programs[mine.program].role;
+    for(int k=0;k<p->connection_count;++k) {
+        int to=p->connections[k].consumer; const ctco_program *a=&p->programs[to];
+        if(p->connections[k].producer!=ctx->program || ctx->near[to]) continue;
+        if(!(ctx->near[to]=calloc((size_t)groups_of(a),1))) ctco_fatal(ctx,"cannot allocate the layout");
+        for(int g=0;g<groups_of(a);++g) {
+            int r=a->first+g*a->group_size;
+            ctx->near[to][g]=(char)ctco_shared_reaches(all[r].pid,all[r].fd,probe_name(probe,r,all[r].key));
+        }
+    }
+    free(all);
 }
 int cotocoa_open(const char *name,const char *plan,cotocoa_context **out,cotocoa_error *error)
 {
@@ -245,7 +262,7 @@ int cotocoa_open(const char *name,const char *plan,cotocoa_context **out,cotocoa
     MPI_Initialized(&initialized); if(!initialized) MPI_Init(NULL,NULL);
     cotocoa_context *ctx=calloc(1,sizeof(*ctx));
     if(!ctx) ctco_fatal(NULL,"cannot allocate Context");
-    ctx->program=-1; ctx->status_fd=-1; ctx->owns_mpi=!initialized; ctx->current_connection=-1;
+    ctx->program=-1; ctx->status_fd=ctx->probe=-1; ctx->owns_mpi=!initialized; ctx->current_connection=-1;
     MPI_Comm_rank(MPI_COMM_WORLD,&ctx->world_rank); MPI_Comm_size(MPI_COMM_WORLD,&ctx->world_size);
     ctx->started=MPI_Wtime();
     uint32_t endian=1;
@@ -261,12 +278,16 @@ int cotocoa_open(const char *name,const char *plan,cotocoa_context **out,cotocoa
     ctx->routes=calloc((size_t)p->connection_count,sizeof(ctco_route));
     if(!ctx->routes) ctco_fatal(ctx,"cannot allocate connection states");
     for(int i=0;i<p->connection_count;++i) {
-        ctco_connection *c=&p->connections[i]; ctco_route *r=&ctx->routes[i];
+        ctco_connection *c=&p->connections[i]; ctco_route *r=&ctx->routes[i]; r->fd=-1;
         if(ctx->role==CTCO_PRODUCER && c->producer==ctx->program) {
             if(!(r->slots=calloc((size_t)c->slots,sizeof(ctco_slot)))) ctco_fatal(ctx,"cannot allocate slots");
+            if(memchr(ctx->near[c->consumer],1,(size_t)groups_of(&p->programs[c->consumer]))) r->fd=ctco_shared_file("cotocoa-slots",c->slots);
             for(int s=0;s<c->slots;++s) r->slots[s].requests[0]=r->slots[s].requests[1]=MPI_REQUEST_NULL;
-        } else if(ctx->role==CTCO_CONSUMER && c->consumer==ctx->program)
-            if(!(r->received=calloc((size_t)p->programs[c->producer].ranks,sizeof(int64_t)))) ctco_fatal(ctx,"cannot allocate sequences");
+        } else if(ctx->role==CTCO_CONSUMER && c->consumer==ctx->program) {
+            size_t sources=(size_t)p->programs[c->producer].ranks;
+            r->received=calloc(sources,sizeof(int64_t)); r->views=calloc(sources*(size_t)c->slots,sizeof(*r->views));
+            if(!r->received || !r->views) ctco_fatal(ctx,"cannot allocate sequences");
+        }
     }
     context_used=1;
     MPI_Comm_dup(MPI_COMM_WORLD,&ctx->data_comm);
@@ -328,8 +349,10 @@ static void transmit(cotocoa_context *ctx,int index,ctco_slot *s,int group)
 {
     ctco_program *to=&ctx->plan.programs[ctx->plan.connections[index].consumer];
     int target=to->first+group*to->group_size;
-    s->group=group;
-    if(s->borrowed) {
+    s->group=group; s->notice.fd=-1;
+    if(!s->borrowed && ctx->routes[index].fd>=0 && ctx->near[ctx->plan.connections[index].consumer][group]) {
+        s->notice.pid=(int32_t)getpid(); s->notice.fd=ctx->routes[index].fd; ctco_mark_written(s->buffer,s->notice.sequence);
+    } else if(s->borrowed) {
         MPI_Datatype type; MPI_Type_dup(ctco_mpi_type(s->view.dtype),&type);
         for(int d=0;d<s->view.ndim;++d) {
             MPI_Datatype next;
@@ -426,11 +449,18 @@ static int any_slot(cotocoa_context *ctx,int index)
         pump(ctx); ctco_guard("worker",started);
     }
 }
-int ctco_reserve(ctco_slot *s,size_t bytes)
+static void release_slot(ctco_route *r,ctco_slot *s)
 {
+    if(r->fd>=0) ctco_shared_unmap(s->buffer,s->capacity); else free(s->buffer);
+    s->buffer=NULL; s->capacity=0;
+}
+int ctco_reserve(cotocoa_context *ctx,int index,int slot,size_t bytes)
+{
+    ctco_route *r=&ctx->routes[index]; ctco_slot *s=&r->slots[slot];
     if(s->capacity>=bytes && s->buffer) return 1;
-    free(s->buffer); s->capacity=0;
-    s->buffer=malloc(bytes ? bytes : 1);
+    release_slot(r,s);
+    bytes+=bytes/8+1;       /* what is not used takes no memory */
+    s->buffer=r->fd>=0 ? ctco_shared_map(0,r->fd,slot,bytes) : malloc(bytes);
     if(s->buffer) s->capacity=bytes;
     return s->buffer!=NULL;
 }
@@ -463,7 +493,7 @@ static void send_one(cotocoa_context *ctx,int index,const cotocoa_array_view *a,
         n->shape[d]=s->view.shape[d]; n->elements*=n->shape[d];
     }
     if(!borrowed) {
-        if(!ctco_reserve(s,(size_t)n->elements*unit)) ctco_fatal(ctx,"%s: cannot allocate a copy of %lld elements",c->name,(long long)n->elements);
+        if(!ctco_reserve(ctx,index,number,(size_t)n->elements*unit)) ctco_fatal(ctx,"%s: cannot allocate a copy of %lld elements",c->name,(long long)n->elements);
         const char *base=a->data; char *to=s->buffer; const int64_t *m=s->view.shape,*t=s->view.strides;
         for(int64_t k=0;k<m[2];++k) for(int64_t j=0;j<m[1];++j) {
             const char *from=base+j*t[1]+k*t[2];
@@ -573,6 +603,25 @@ int cotocoa_flush(cotocoa_context *ctx,cotocoa_error *error)
 
 /* ---- consumer --------------------------------------------------------------- */
 
+static void drop_views(cotocoa_context *ctx,int index)
+{
+    ctco_route *r=&ctx->routes[index]; const ctco_connection *c=&ctx->plan.connections[index];
+    for(int i=0;r->views && i<ctx->plan.programs[c->producer].ranks*c->slots;++i) {
+        ctco_shared_unmap(r->views[i].data,r->views[i].capacity); r->views[i].data=NULL; r->views[i].capacity=0;
+    }
+}
+char *ctco_view(cotocoa_context *ctx,int index,int source,int slot,int pid,int fd,size_t bytes)
+{
+    const ctco_connection *c=&ctx->plan.connections[index]; int i=source*c->slots+slot;
+    char **data=&ctx->routes[index].views[i].data; size_t *capacity=&ctx->routes[index].views[i].capacity;
+    if(*data && *capacity>=bytes) return *data;
+    ctco_shared_unmap(*data,*capacity); bytes+=bytes/8;
+    if(!(*data=ctco_shared_map(pid,fd,slot,bytes))) {      /* too many at a time? */
+        for(int k=0;k<ctx->plan.connection_count;++k) drop_views(ctx,k);
+        if(!(*data=ctco_shared_map(pid,fd,slot,bytes))) ctco_fatal(ctx,"%s: cannot read the memory of rank %d on this node",c->name,source);
+    }
+    *capacity=bytes; return *data;
+}
 static int receive_impl(cotocoa_context *ctx,const char *name,int kind,cotocoa_message **out,cotocoa_error *error)
 {
     if(!ctx || ctx->role!=CTCO_CONSUMER || !out) return ctco_fail(error,COTOCOA_STATE,"receive requires the Context of a receiving program");
@@ -624,7 +673,12 @@ static int receive_impl(cotocoa_context *ctx,const char *name,int kind,cotocoa_m
     if(n.form==COTOCOA_ARRAY) {
         message->data=malloc((size_t)n.elements*ctco_itemsize(n.dtype));
         if(!message->data) ctco_fatal(ctx,"cannot allocate %lld elements for %s",(long long)n.elements,c->name);
-        if(ctx->rank==0) {
+        if(ctx->rank==0 && n.fd>=0) {
+            size_t bytes=(size_t)n.elements*ctco_itemsize(n.dtype); char *from=ctco_view(ctx,n.connection,n.source_rank,n.slot,n.pid,n.fd,bytes);
+            double started=MPI_Wtime();
+            while(!ctco_mark_ready(from,n.sequence)) ctco_guard("payload",started);
+            memcpy(message->data,from,bytes); ctco_mark_taken(from,n.sequence);
+        } else if(ctx->rank==0) {
             MPI_Request request;
             MPI_Irecv(message->data,(int)n.elements,ctco_mpi_type(n.dtype),sender,TAG_PAYLOAD+n.connection,ctx->data_comm,&request);
             ctco_wait_request(&request,"payload");
@@ -688,11 +742,13 @@ int cotocoa_close(cotocoa_context *ctx,cotocoa_error *e)
     guard_context=NULL;
     for(cotocoa_ticket *t=ctx->tickets;t;) { cotocoa_ticket *next=t->next; t->completed=1; t->context=NULL; t->next=NULL; t=next; }
     ctco_exports_free(ctx);
-    for(int i=0;i<COTOCOA_MAX_PROGRAMS;++i) free(ctx->busy[i]);
+    for(int i=0;i<COTOCOA_MAX_PROGRAMS;++i) { free(ctx->busy[i]); free(ctx->near[i]); }
     for(int i=0;i<p->connection_count;++i) {
         ctco_route *r=&ctx->routes[i];
-        for(int s=0;r->slots && s<p->connections[i].slots;++s) free(r->slots[s].buffer);
-        free(r->slots); free(r->received); ctco_origin_release(r->origin);
+        for(int s=0;r->slots && s<p->connections[i].slots;++s) release_slot(r,&r->slots[s]);
+        ctco_shared_close(r->fd); drop_views(ctx,i);
+        free(r->slots); free(r->received); free(r->views); ctco_origin_release(r->origin);
     }
+    ctco_shared_close(ctx->probe);
     int owns=ctx->owns_mpi; free(ctx->routes); ctco_plan_free(p); free(ctx); if(owns) MPI_Finalize(); return COTOCOA_OK;
 }
