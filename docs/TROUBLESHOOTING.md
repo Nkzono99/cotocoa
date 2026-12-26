@@ -129,6 +129,7 @@ cotocoa status /path/to/.cotocoa/runs
 | `consumer`・`flush` | `processing` | 受信側がメッセージを処理している。処理が長いか、完了通知（`complete`）を呼んでいない |
 | `consumer`・`flush` | `completed`・`open` | 受信側が次の受信を呼んでいない。複数プロセスの受信側で、一部のプロセスしか受信を呼んでいない場合もこうなる |
 | `sent`・`publish`・`open` | `receive` | 送信側が利用者のコードの中にいる。計算が長いか、`MPI_COMM_WORLD` を使った通信で止まっている |
+| 一部が `trigger`・`room for a frame` | `receive` | ほかのプロセスが、まだ前のステップの `publish` を呼んでいない。先へ進んだプロセスからの通信を待っていないか確かめる（[trigger](EXPORT.md#条件が成り立ったときtrigger)） |
 | rank 0だけが `flush` | `parts of a frame` | `trigger` の接続があるのに、`flush` をrank 0だけで呼んでいる。[全プロセスで呼ぶ](EXPORT.md#条件が成り立ったときtrigger) |
 | `publish`・`open` | `parts of a frame` | 送信側の一部のプロセスが `publish` を呼んでいない。または、[届くのが遅い](#届くのが遅い) |
 | 一部が `closed` | `receive` | 別の送信側プログラムがまだ動いている。受信の終端は、すべての送信側が終了したときに届く |

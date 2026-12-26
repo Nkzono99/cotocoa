@@ -276,6 +276,7 @@ if (cotocoa_send(ctx, "samples", &view, &options, &error))
 
 渡したものがすべて受信側で処理されるまで待ちたいときは、`cotocoa_flush(ctx, &error)` を呼びます。
 `cotocoa_close` も、同じように待ってから終了します。
+`publish` を使うときの注意は、[渡したものが処理されるまで待つ](DELIVERY.md#渡したものが処理されるまで待つ)にあります。
 
 ## 受信する
 

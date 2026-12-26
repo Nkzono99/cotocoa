@@ -239,6 +239,7 @@ call ctx%send(name, array, step [, time] [, offset] [, global_shape] [, status])
 
 渡したものがすべて受信側で処理されるまで待ちたいときは、`call ctx%flush()` を呼びます。
 `ctx%close()` も、同じように待ってから終了します。
+`publish` を使うときの注意は、[渡したものが処理されるまで待つ](DELIVERY.md#渡したものが処理されるまで待つ)にあります。
 
 ## 受信する
 
