@@ -319,10 +319,11 @@ rank=2 analysis closed step=5 sent=0 received=10 completed=10 dropped=0
 | `consumer` | （送信側）受信側の完了通知を待っている。送信バッファに空きが無い |
 | `worker` | （送信側）Taskを出す空きができるのを待っている |
 | `flush`・`ticket-completion`・`definition` | （送信側）`flush` や `close`、Ticketの `wait` で、完了を待っている |
+| `payload` | （送信側）前に渡した分が、手元を離れるのを待っている。（受信側）届き始めたメッセージの中身を待っている |
 | `sent` | （送信側）`send`・`submit` を終えて、利用者の計算に戻った |
 | `publish` | （送信側）`publish` でフレームを送り、利用者の計算に戻った |
 | `receive` | （受信側）次のメッセージが届くのを待っている |
-| `parts of a frame`・`rows`・`payload` | （受信側）届き始めたメッセージの、残りの部分を待っている |
+| `parts of a frame`・`rows` | （受信側）届き始めたメッセージの、残りの部分を待っている |
 | `processing` | （受信側）メッセージを受け取り、利用者の処理に入った |
 | `completed` | （受信側）完了通知を終えて利用者の処理に戻った |
 | `trigger`・`room for a frame` | （送信側）取り出すかどうかの判定を、プロセス間で待ち合わせている |

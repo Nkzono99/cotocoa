@@ -273,6 +273,8 @@ def _connection(entry, programs, taken):
         raise ConfigError(f'{c["name"]}: tasks deliver every array as it was submitted')
     if c['delivery'] == 'latest' and c['buffer_slots'] < 2:
         raise ConfigError(f'{c["name"]}: latest requires at least two buffer_slots')
+    if 'trigger' in c and c['buffer_slots'] < 2:
+        raise ConfigError(f'{c["name"]}: trigger requires at least two buffer_slots')
     extraction_lines(c, c['name'])
     return c
 

@@ -18,6 +18,16 @@
 
 #define BLOCK 512       /* rows examined at a time */
 
+/* Numbers looked at as the words they are made of. */
+#if defined(__GNUC__)
+#define ANY_TYPE __attribute__((may_alias))
+#else
+#define ANY_TYPE
+#endif
+typedef int64_t ANY_TYPE bits_in_place;
+typedef uint64_t ANY_TYPE word8;
+typedef uint32_t ANY_TYPE word4;
+
 /* The selected points of a grid: point k of an axis is at low + k*stride. */
 typedef struct { int64_t low[3], stride[3], count[3]; int fixed[3]; } selection;
 /* The selected points that this rank owns: first <= k < first+count. */
@@ -67,7 +77,7 @@ typedef struct {
     cotocoa_send_options options;
     int64_t row_elements;
     /* room for the next frame of a `latest` connection */
-    int deciding, decision; int64_t decision_step; MPI_Request decision_request;
+    int deciding, decision, spare; int64_t decision_step; MPI_Request decision_request;
     /* trigger */
     selection watched; share watched_mine; double watched_count;
     int undecided; double value, local[2], global[2]; MPI_Request trigger_request;
@@ -437,7 +447,6 @@ static void send_frame(cotocoa_context *ctx,export *e,const port *q)
 /* Negative for a NaN, by its bits: a compiler may take v!=v for false. Loops over this become vector instructions,
  * with some compilers only if the element is read as an integer in place. */
 #if defined(__GNUC__)
-typedef int64_t __attribute__((may_alias)) bits_in_place;
 static inline int64_t nan_sign(const double *v) { return INT64_C(0x7ff0000000000000)-(*(const bits_in_place *)v&INT64_MAX); }
 #else
 static inline int64_t nan_sign(const double *v) { int64_t b; memcpy(&b,v,8); return INT64_C(0x7ff0000000000000)-(b&INT64_MAX); }
@@ -452,7 +461,7 @@ static void decide(cotocoa_context *ctx,export *e)
     double value=x->trigger_reduce==CTCO_MEAN ? e->global[0]/e->watched_count : e->global[0];
     e->undecided=0; --ctx->exports->undecided;
     if(e->global[1]!=0 || is_nan(value) || (x->trigger==CTCO_ABOVE ? value>x->threshold : value<x->threshold)) send_frame(ctx,e,&ctx->exports->ports[e->port]);
-    else r->next_slot=e->slot;      /* the slot was not used */
+    else { r->next_slot=e->slot; e->spare=1; }      /* the slot was not used */
 }
 void ctco_exports_progress(cotocoa_context *ctx)
 {
@@ -488,9 +497,9 @@ static void start_trigger(cotocoa_context *ctx,export *e)
     e->undecided=1; ++ctx->exports->undecided;
 }
 /* Rank 0 knows whether the consumer has given back the next slot of a `latest`
- * connection. It tells the others one step ahead, so that nobody has to wait. If a
- * trigger is still open and turns out not to be met, the frame before leaves its own
- * slot, which is free as well. */
+ * connection. It tells the others one step ahead, so that nobody has to wait. While a
+ * trigger is open, that is the slot after the one of its frame; if it turns out not to
+ * be met, every rank knows that the frame has left its own slot (`spare`). */
 static void start_decision(cotocoa_context *ctx,export *e,int64_t step)
 {
     if(e->deciding) ctco_wait_request(&e->decision_request,"room for a frame");
@@ -517,8 +526,9 @@ static int activate(cotocoa_context *ctx,export *e,int64_t step)
     if(c->delivery==CTCO_LATEST) {
         if(!e->deciding || e->decision_step!=step) start_decision(ctx,e,step);
         ctco_wait_request(&e->decision_request,"room for a frame"); e->deciding=0;
-        if(!e->decision) { ++ctx->dropped; look_ahead(ctx,e,step); return 0; }
+        if(!e->decision && !e->spare) { ++ctx->dropped; look_ahead(ctx,e,step); return 0; }
     }
+    e->spare=0;
     return e->active=1;
 }
 /* Wait until this rank's share in the slot is gone. The others may need frames from this
@@ -616,13 +626,13 @@ static void copy_line(char *to,int wire,const char *from,int dtype,int64_t strid
  * fits into the fastest cache, so that every page is visited once for a whole piece of a line on either side: with
  * sides that are powers of two, the lines of a plain loop push each other out of the caches. */
 enum { TILE=64 };
-#define TRANSPOSE(type) { const type *b=(const type *)piece; for(int64_t j=0;j<nj;++j) { \
+#define TRANSPOSE(type) { const type *b=(const type *)(const void *)piece; for(int64_t j=0;j<nj;++j) { \
     type *a=(type *)(to+(size_t)(j*into)*sizeof(type)); for(int64_t i=0;i<ni;++i) a[i]=b[i*TILE+j]; } }
 static void copy_tile(char *to,int wire,int64_t into,const char *from,int dtype,int64_t si,int64_t ni,int64_t sj,int64_t nj)
 {
     double piece[TILE*TILE]; size_t unit=ctco_itemsize(wire);
     for(int64_t i=0;i<ni;++i) copy_line((char *)piece+(size_t)(i*TILE)*unit,wire,from+i*si,dtype,sj,nj);
-    if(unit==8) TRANSPOSE(uint64_t) else TRANSPOSE(uint32_t)
+    if(unit==8) TRANSPOSE(word8) else TRANSPOSE(word4)
 }
 void ctco_copy_box(char *to,int wire,const char *from,int dtype,const int64_t *n,const int64_t *strides,const int64_t *into)
 {
@@ -639,7 +649,8 @@ void ctco_copy_box(char *to,int wire,const char *from,int dtype,const int64_t *n
         copy_tile(to+(size_t)(i+j*o[a]+k*o[b])*unit,wire,o[a],from+i*f[0]+j*f[a]+k*f[b],dtype,
                   f[0],m[0]-i<TILE ? m[0]-i : TILE,f[a],m[a]-j<TILE ? m[a]-j : TILE);
 }
-/* A line of the array into one number (into==0) or into consecutive ones. A NaN stays, as with NumPy. */
+/* A line of the array into one number (into==0) or into consecutive ones. A NaN stays, as with NumPy: that is asked of
+ * both sides, as a compiler that expects none may turn a comparison round. */
 static void fold_line(double *to,int into,int op,const char *from,int dtype,int64_t stride,int64_t n)
 {
     double copy[BLOCK];
@@ -652,8 +663,8 @@ static void fold_line(double *to,int into,int op,const char *from,int dtype,int6
         if(into) {
             double *a=to+done;
             if(op==CTCO_SUM) for(int64_t i=0;i<m;++i) a[i]+=line[i];
-            else if(op==CTCO_MIN) for(int64_t i=0;i<m;++i) a[i]=line[i]<a[i] || is_nan(line[i]) ? line[i] : a[i];
-            else for(int64_t i=0;i<m;++i) a[i]=line[i]>a[i] || is_nan(line[i]) ? line[i] : a[i];
+            else if(op==CTCO_MIN) for(int64_t i=0;i<m;++i) a[i]=is_nan(a[i]) ? a[i] : (line[i]<a[i] || is_nan(line[i]) ? line[i] : a[i]);
+            else for(int64_t i=0;i<m;++i) a[i]=is_nan(a[i]) ? a[i] : (line[i]>a[i] || is_nan(line[i]) ? line[i] : a[i]);
         } else {
             double v=*to; int64_t bad=0;
             if(op==CTCO_SUM) for(int64_t i=0;i<m;++i) v+=line[i];

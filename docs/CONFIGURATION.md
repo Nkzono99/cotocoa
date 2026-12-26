@@ -180,7 +180,7 @@ connections:
 - 1つのプログラムは、送信側か受信側のどちらか一方にする。
 - `programs` に書いたプログラムは、すべてどれかの接続に含める。
 - Taskの接続は、1つの送信ポートにつき宛先を1つにし、`delivery` を `all` にする。
-- `delivery: latest` の接続は、`buffer_slots` を2以上にする。
+- `delivery: latest` の接続と `trigger` のある接続は、`buffer_slots` を2以上にする。
 - `group_size` で複数のワーカーに分けた受信側プログラムには、Taskの接続だけをつなぐ。
 
 ## runtime：待ち時間の上限

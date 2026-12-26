@@ -130,6 +130,7 @@ static const char *validate(ctco_plan *p)
         produces[c->producer]=consumes[c->consumer]=1;
         if(c->kind==CTCO_TASK && (c->delivery!=CTCO_ALL || x->given)) return "a task connection delivers every array as it was submitted";
         if(c->delivery==CTCO_LATEST && c->slots<2) return "latest needs at least two slots";
+        if(x->trigger && c->slots<2) return "trigger needs at least two slots";
         if(x->stop<x->start) return "stop is before start";
         if(x->point_count && (x->range_count || x->reduce || x->column_count)) return "points cannot be combined with select, reduce or columns";
         if(x->trigger_range_count && !x->trigger) return "trigger_select needs a trigger";

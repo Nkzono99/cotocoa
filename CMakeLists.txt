@@ -10,6 +10,12 @@ if(COTOCOA_ENABLE_FORTRAN)
     find_package(MPI REQUIRED COMPONENTS Fortran)
 endif()
 
+# icx and ifx otherwise assume that there are no NaNs, and round in their own way.
+if(NOT WIN32)
+    add_compile_options($<$<COMPILE_LANG_AND_ID:C,IntelLLVM>:-fp-model=precise>)
+    add_compile_options($<$<COMPILE_LANG_AND_ID:Fortran,IntelLLVM>:-fp-model=precise>)
+endif()
+
 add_library(cotocoa SHARED src/ctca.c src/ctca_f.c src/cotocoa.c src/cotocoa_plan.c src/cotocoa_export.c
     src/cotocoa_assembly.c src/cotocoa_launch.c src/cotocoa_shared.c src/cotocoa_status.c)
 target_compile_features(cotocoa PRIVATE c_std_11)

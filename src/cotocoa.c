@@ -235,7 +235,7 @@ int cotocoa_open(const char *name,const char *plan,cotocoa_context **out,cotocoa
     *out=NULL;
     int initialized,finalized; MPI_Finalized(&finalized);
     if(finalized || context_used) return ctco_fail(error,COTOCOA_STATE,"only one Context lifetime is supported per process");
-    MPI_Initialized(&initialized); if(!initialized) MPI_Init(NULL,NULL);
+    MPI_Initialized(&initialized); if(!initialized) { int provided; MPI_Init_thread(NULL,NULL,MPI_THREAD_FUNNELED,&provided); }
     ctco_tell_launcher('o');
     cotocoa_context *ctx=calloc(1,sizeof(*ctx));
     if(!ctx) ctco_fatal(NULL,"cannot allocate Context");
@@ -567,8 +567,8 @@ void cotocoa_ticket_release(cotocoa_ticket *t)
 int cotocoa_flush(cotocoa_context *ctx,cotocoa_error *error)
 {
     if(!ctx || ctx->role!=CTCO_PRODUCER) return ctco_fail(error,COTOCOA_STATE,"flush requires the Context of a sending program");
+    ctco_exports_settle(ctx);       /* counts its own waiting */
     double started=MPI_Wtime();
-    ctco_exports_settle(ctx);
     for(int busy=1;busy;) {
         pump(ctx); busy=0;
         for(int i=0;i<ctx->plan.connection_count;++i) if(ctx->routes[i].slots)
@@ -613,7 +613,7 @@ static int receive_impl(cotocoa_context *ctx,const char *name,int kind,cotocoa_m
     }
     if(ctx->ended) return COTOCOA_END;
     ctco_status(ctx,"receive",NULL,0);
-    ctco_notice n; ctco_arrival frame={0}; double started=MPI_Wtime(),since=started;
+    ctco_notice n; ctco_arrival frame={0}; double started=MPI_Wtime(),since=started,before=ctx->waited;
     while(ctx->rank==0) {
         int there=0; MPI_Status status;
         MPI_Iprobe(MPI_ANY_SOURCE,TAG_NOTICE,ctx->data_comm,&there,&status);
@@ -628,7 +628,7 @@ static int receive_impl(cotocoa_context *ctx,const char *name,int kind,cotocoa_m
         if(ctx->arrival_count) { ctx->current_connection=ctx->arrivals[0].notice.connection; ctx->current_step=ctx->arrivals[0].notice.step; }
         idle(ctx,ctx->arrival_count ? "parts of a frame" : "receive",since);
     }
-    MPI_Bcast(&n,(int)sizeof(n),MPI_BYTE,0,ctx->comm); ctco_waited(started);
+    MPI_Bcast(&n,(int)sizeof(n),MPI_BYTE,0,ctx->comm); ctx->waited=before+MPI_Wtime()-started;     /* with the waits inside */
     if(n.connection<0) { ctx->ended=1; return COTOCOA_END; }
     ctco_connection *c=&ctx->plan.connections[n.connection]; ctco_route *r=&ctx->routes[n.connection];
     ctco_program *a=&ctx->plan.programs[c->producer];

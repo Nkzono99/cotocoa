@@ -49,13 +49,13 @@ with Context(name) as ctx:
                 a = field(m.step)
                 if m.port in ('min', 'max'):
                     np.testing.assert_array_equal(m.array, [getattr(a, m.port)()])
-                elif m.port == 'along_x':
-                    np.testing.assert_array_equal(m.array, a.max(axis=0))
+                elif m.port in ('min_x', 'max_x'):
+                    np.testing.assert_array_equal(m.array, getattr(a, m.port[:3])(axis=0))
                 elif m.port in ('one', 'some'):
                     assert set(m.column('id') - 2**53) == ({1} if m.port == 'one' else {1, 2}) and m.shape[0] % 4 == 0, m.column('id')
                 elif m.port != 'sent':
                     np.testing.assert_allclose(m.array, [a.sum()], atol=1e-9)
         # A NaN meets every condition.
         assert {k: seen[k] for k in ('high', 'low', 'total')} == dict.fromkeys(('high', 'low', 'total'), [1, 2, 3]), seen
-        assert all(len(seen[k]) == n for k, n in (('min', STEPS), ('along_x', STEPS), ('one', 1), ('some', 1), ('sent', 4))), seen
+        assert all(len(seen[k]) == n for k, n in (('min', STEPS), ('min_x', STEPS), ('max_x', STEPS), ('one', 1), ('some', 1), ('sent', 4))), seen
         print('PASS values', flush=True)

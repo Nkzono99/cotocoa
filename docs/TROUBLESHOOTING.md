@@ -43,7 +43,7 @@ cotocoa: rank=2 program=analysis: receive: complete the previous message first
 | `YAML reads 1e30 as a text` | 指数で書く数に、小数点と符号を付ける（`1.0e+30`） |
 | `stop is before start` | `stop` を `start` 以上にする。`start` の既定値は0 |
 | `trigger needs either above or below` | `trigger` の `above` と `below` は、どちらか1つだけ書く |
-| `latest requires at least two buffer_slots` | `delivery: latest` の接続で `buffer_slots: 1` にしている |
+| `latest requires at least two buffer_slots`・`trigger requires …` | `delivery: latest` や `trigger` の接続で `buffer_slots: 1` にしている |
 | `tasks deliver every array as it was submitted` | Taskの接続に、`delivery: latest` や取り出しの項目を書いている |
 | `a task port has one destination` | Taskの送信ポートに宛先が2つある |
 | `several groups are for programs that only receive tasks` | `group_size` で分けた受信側プログラムに、Streamの接続をつないでいる |
@@ -129,6 +129,7 @@ cotocoa status /path/to/.cotocoa/runs
 | `consumer`・`flush` | `processing` | 受信側がメッセージを処理している。処理が長いか、完了通知（`complete`）を呼んでいない |
 | `consumer`・`flush` | `completed`・`open` | 受信側が次の受信を呼んでいない。複数プロセスの受信側で、一部のプロセスしか受信を呼んでいない場合もこうなる |
 | `sent`・`publish`・`open` | `receive` | 送信側が利用者のコードの中にいる。計算が長いか、`MPI_COMM_WORLD` を使った通信で止まっている |
+| rank 0だけが `flush` | `parts of a frame` | `trigger` の接続があるのに、`flush` をrank 0だけで呼んでいる。[全プロセスで呼ぶ](EXPORT.md#条件が成り立ったときtrigger) |
 | `publish`・`open` | `parts of a frame` | 送信側の一部のプロセスが `publish` を呼んでいない。または、[届くのが遅い](#届くのが遅い) |
 | 一部が `closed` | `receive` | 別の送信側プログラムがまだ動いている。受信の終端は、すべての送信側が終了したときに届く |
 | 記録がない | 記録がない | どれかのプログラムがContextを開いていない。全プログラムが開くまで、ほかのプログラムは待つ |

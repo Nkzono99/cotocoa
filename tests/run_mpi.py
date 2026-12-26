@@ -155,10 +155,11 @@ def export():
     messages = {'COTOCOA_TEST_NO_SHARED_MEMORY': '1'}   # as between nodes
     couple('export-messages', {'sim': (program('export', 'c', 'sim'), 5), 'viewer': (program('export', 'python', 'viewer'), 1)},
            export_cases.connections(), messages)
-    # The largest that fits into one slot, so that every frame waits for the one before.
-    tight = [dict(c, buffer_slots=1) for c in export_cases.connections()]
+    # One slot, so that every frame waits for the one before; a trigger needs two.
+    tight = [dict(c, buffer_slots=2 if 'trigger' in c else 1) for c in export_cases.connections()]
     couple('export-one-slot', {'sim': (program('export', 'c', 'sim'), 5), 'viewer': (program('export', 'python', 'viewer'), 1)}, tight)
-    sim = lambda test, *arguments: {'sim': (program(test, 'python', 'sim', *arguments), 4), 'viewer': (program(test, 'python', 'viewer', *arguments), 1)}
+    sim = lambda test, *arguments, viewers=1: {
+        'sim': (program(test, 'python', 'sim', *arguments), 4), 'viewer': (program(test, 'python', 'viewer', *arguments), viewers)}
     peak = {'field': 'field', 'reduce': 'max', 'above': 100}
     couple('export-latest', sim('export_latest'), [
         {'from': 'sim.field', 'to': 'viewer.newest', 'delivery': 'latest'},
@@ -172,14 +173,17 @@ def export():
     first, others = {'field': 'a', 'reduce': 'max', 'above': 0}, [{'from': f'sim.{p}', 'to': f'viewer.{p}'} for p in 'bc']
     for way, environment in (('', {}), ('-messages', messages)):
         couple(f'export-order-flush{way}', sim('export_order', 'flush'), [{'from': 'sim.a', 'to': 'viewer.a', 'trigger': first}, *others], environment, seconds=20)
-        for case in ('late', 'together'):
-            couple(f'export-order-{case}{way}', sim('export_order', case), [{'from': f'sim.{p}', 'to': f'viewer.{p}'} for p in ('note', 'a')], environment, seconds=20)
+        for case, viewers in (('late', 1), ('together', 1), ('together', 3)):
+            couple(f'export-order-{case}-{viewers}{way}', sim('export_order', case, viewers=viewers), [{'from': f'sim.{p}', 'to': f'viewer.{p}'} for p in ('note', 'a')], environment, seconds=20)
         couple(f'export-order-latest{way}', sim('export_order', 'latest'), [
             {'from': 'sim.a', 'to': 'viewer.a', 'trigger': first}, others[0], {'from': 'sim.c', 'to': 'viewer.c', 'delivery': 'latest'}], environment, seconds=20)
+        # A condition that holds at two steps while the receiver is busy with the first: there is room for the second.
+        couple(f'export-order-event{way}', sim('export_order', 'event'), [
+            {'from': f'sim.{p}', 'to': f'viewer.{p}', 'delivery': 'latest', 'trigger': dict(first, field=p)} for p in 'ab'], environment, seconds=20)
     # NaN, whole numbers that a double cannot hold, and calls in the wrong order.
     couple('export-values', sim('export_values'), [
         *({'from': 'sim.field', 'to': f'viewer.{op}', 'reduce': op} for op in ('min', 'max', 'sum')),
-        {'from': 'sim.field', 'to': 'viewer.along_x', 'reduce': {'op': 'max', 'over': ['x']}},
+        *({'from': 'sim.field', 'to': f'viewer.{op}_x', 'reduce': {'op': op, 'over': ['x']}} for op in ('min', 'max')),
         *({'from': 'sim.field', 'to': f'viewer.{name}', 'reduce': 'sum', 'trigger': {'field': 'field', 'reduce': op, side: bound}}
           for name, op, side, bound in (('high', 'max', 'above', 1.0e9), ('low', 'min', 'below', -1.0e9), ('total', 'mean', 'above', 1.0e9))),
         {'from': 'sim.rows', 'to': 'viewer.one', 'selection': {'id': 2**53+1}},
