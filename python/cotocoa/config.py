@@ -62,6 +62,8 @@ def _integer(value, where, low=1, high=2**63-1):
 
 
 def _real(value, where):
+    if isinstance(value, str) and re.fullmatch(r'[-+]?[0-9.]+[eE][-+]?[0-9]+', value):
+        raise ConfigError(f'{where}: YAML reads {value} as a text; write it with a point and a sign, such as 1.0e+30')
     if type(value) not in (int, float) or not math.isfinite(value):
         raise ConfigError(f'{where} must be a finite number')
     return value
@@ -140,6 +142,8 @@ def extraction_lines(c, where):
     for key in ('start', 'stop'):
         if key in c:
             lines.append(f'{key} {_integer(c[key], f"{where}.{key}", -2**63)}')
+    if 'stop' in c and c['stop'] < c.get('start', 0):
+        raise ConfigError(f'{where}: stop is before start, which is {c.get("start", 0)}')
     if 'dtype' in c:
         lines.append(f'dtype {_choice(c["dtype"], f"{where}.dtype", ("float64", "float32"))}')
     if 'selection' in c:

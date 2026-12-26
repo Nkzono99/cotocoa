@@ -73,8 +73,20 @@ typedef struct {
     int fd;                         /* of the slots in shared memory, or -1 */
     int64_t sequence, *received;    /* consumer: last sequence of each source rank */
     struct { char *data; size_t capacity; } *views;     /* consumer: the shared slots of each source rank */
-    ctco_origin *origin;
+    ctco_origin *origin;            /* and whether all ranks of the consumer know it */
+    int described;
 } ctco_route;
+
+/* A frame whose notice rank 0 of the consumer has. It takes the shares as they come, and delivers other messages
+ * in the meantime: a rank of the producer may wait for those before it gets to its share. */
+typedef struct {
+    ctco_notice notice;
+    int begun, missing;             /* shares that have not come */
+    void *data;
+    int64_t *ids, rows;
+    int *counts;                    /* rows: values from each rank, -1 if not known */
+    MPI_Message *pending;
+} ctco_arrival;
 
 struct cotocoa_context {
     ctco_plan plan;
@@ -88,15 +100,16 @@ struct cotocoa_context {
     cotocoa_ticket *tickets;
     uint64_t serial;
     int held;
+    ctco_arrival *arrivals; int arrival_count, arrival_capacity;    /* in the order of their notices */
     int *busy[COTOCOA_MAX_PROGRAMS];    /* groups that work on a task of this rank */
     char *near[COTOCOA_MAX_PROGRAMS];   /* groups whose first rank can read the memory of this one */
     int probe;                          /* file by which the others find that out */
-    int world_rank, world_size, current_connection, status_failed, status_due, status_waits, status_fd;
+    int world_rank, world_size, current_connection, status_due, status_waits;
     int64_t current_step;
     uint64_t sent, received, completed, dropped;
     double started, last_status, waited;
     unsigned looks;
-    const char *status_directory;
+    const char *status_directory; struct ctco_recorder *recorder;
     size_t status_bytes;
     char phase[64];
 };
@@ -107,10 +120,12 @@ void ctco_tell_launcher(char event);
 void ctco_waited(double started);      /* add the time since then to cotocoa_waited */
 void ctco_fatal(cotocoa_context *ctx, const char *format, ...);
 void ctco_status(cotocoa_context *ctx, const char *phase, const char *detail, int force);
+/* Wait until the last status is on the disk, but not longer than this. */
+void ctco_status_end(cotocoa_context *ctx, double seconds);
 void ctco_guard(const char *operation, double started);
 void ctco_wait_request(MPI_Request *request, const char *operation);
 MPI_Datatype ctco_mpi_type(int dtype);
-int ctco_check_view(const char *name, const cotocoa_array_view *array, int allow_empty, cotocoa_error *error);
+int ctco_check_view(const char *name, const cotocoa_array_view *array, int any_size, cotocoa_error *error);
 /* The slot whose turn it is, after its previous content has been consumed. */
 int ctco_next_slot(cotocoa_context *ctx, int connection);
 int ctco_slot_free(cotocoa_context *ctx, ctco_slot *slot);
@@ -131,11 +146,18 @@ void ctco_shared_unmap(char *data, size_t bytes);
 void ctco_place(char *frame, const int64_t *whole, const int64_t *offset, const int64_t *shape, const char *part, size_t unit);
 
 /* cotocoa_export.c */
-/* n values from a strided line of an array to consecutive ones of type `wire`. */
-void ctco_copy_line(char *to, int wire, const char *from, int dtype, int64_t stride, int64_t n);
+/* n[0] x n[1] x n[2] elements of an array to those of type `wire` that are 1, into[1] and into[2] elements apart. */
+void ctco_copy_box(char *to, int wire, const char *from, int dtype, const int64_t *n, const int64_t *strides, const int64_t *into);
+/* Send the frames whose triggers are known by now. Every wait of a producer does this: others may wait for its share. */
+void ctco_exports_progress(cotocoa_context *ctx);
+void ctco_exports_settle(cotocoa_context *ctx);     /* waits for all of them */
 void ctco_exports_finish(cotocoa_context *ctx);
 void ctco_exports_check_unused(cotocoa_context *ctx);
 void ctco_exports_free(cotocoa_context *ctx);
-void ctco_receive_frame(cotocoa_context *ctx, const ctco_notice *notice, cotocoa_message *message);
+/* Rank 0 of a consumer: a notice, and the first frame of which every share is there. news: something came. */
+void ctco_expect_frame(cotocoa_context *ctx, const ctco_notice *notice);
+int ctco_next_frame(cotocoa_context *ctx, ctco_arrival *frame, int *news);
+/* On all its ranks; `frame` counts on rank 0. */
+void ctco_deliver_frame(cotocoa_context *ctx, const ctco_notice *notice, const ctco_arrival *frame, cotocoa_message *message);
 void ctco_origin_release(ctco_origin *origin);
 #endif

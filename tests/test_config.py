@@ -44,6 +44,17 @@ def test_extraction_becomes_plan_lines(config):
         "reduce max y", "trigger rho mean below 1e-30", "trigger_select x -1"]
 
 
+def test_mistakes_with_an_explanation(config):
+    c = config["connections"][0]
+    c["trigger"] = {"field": "phi", "reduce": "max", "above": "1e30"}   # what YAML makes of 1e30
+    with pytest.raises(ConfigError, match=r"write it with a point and a sign, such as 1.0e\+30"):
+        load_config(config)
+    del c["trigger"]
+    c["stop"] = -1
+    with pytest.raises(ConfigError, match="stop is before start, which is 0"):
+        load_config(config)
+
+
 def test_line_and_points(config):
     c = config["connections"][0]
     c["line"] = {"from": [0, 0, 5], "to": [4, 2, 5], "count": 3}

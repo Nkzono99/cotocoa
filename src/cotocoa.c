@@ -1,6 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
 #include "cotocoa_internal.h"
-#include <fcntl.h>
 #include <limits.h>
 #include <math.h>
 #include <stdarg.h>
@@ -31,62 +30,6 @@ static const char *program_name(const cotocoa_context *ctx)
     return ctx && ctx->program>=0 ? ctx->plan.programs[ctx->program].name : "startup";
 }
 
-/* One JSON record per rank, rewritten in place and padded to the longest so far: a
- * change costs a single small pwrite and is visible at once, so a rank that then stays
- * in user code for a long time is still reported with its current phase and counters
- * (those of a producer may be 0.1 s old). (Lustre takes 8 us for a page and 1 us for a part of one.) */
-#define STATUS_BYTES 4096
-static size_t status_put(char *buffer,size_t used,const char *format,...)
-{
-    va_list args; va_start(args,format);
-    int n=vsnprintf(buffer+used,STATUS_BYTES-used,format,args);
-    va_end(args);
-    return n<0 || (size_t)n>=STATUS_BYTES-used ? STATUS_BYTES-1 : used+(size_t)n;
-}
-static size_t status_string(char *buffer,size_t used,const char *text,size_t reserve)
-{
-    used=status_put(buffer,used,"\"");
-    for(const unsigned char *p=(const unsigned char *)text;*p && used+reserve+8<STATUS_BYTES;++p) {
-        if(*p=='"' || *p=='\\') used=status_put(buffer,used,"\\%c",*p);
-        else if(*p<32) used=status_put(buffer,used,"\\u%04x",*p);
-        else buffer[used++]=(char)*p;
-    }
-    return status_put(buffer,used,"\"");
-}
-void ctco_status(cotocoa_context *ctx,const char *phase,const char *detail,int force)
-{
-    if(!ctx) return;
-    if(strcmp(ctx->phase,phase)!=0) { snprintf(ctx->phase,sizeof(ctx->phase),"%s",phase); ctx->status_due=1; }
-    const char *directory=ctx->status_directory;
-    if(!directory || !*directory || ctx->status_failed) return;
-    double now=MPI_Wtime();
-    /* An unchanged phase is a wait loop reporting progress: refresh it once a second. A shared file system can hold up a
-     * write, so a producer reports a wait only if it lasts, and that it is back in user code only now and then. */
-    int back=!strcmp(phase,"sent") || !strcmp(phase,"publish");
-    double pause=!ctx->status_due ? 1.0 : ctx->role==CTCO_PRODUCER && !(back && ctx->status_waits) ? 0.1 : 0.0;
-    if(!force && now-ctx->last_status<pause) return;
-    if(ctx->status_fd<0) {
-        char path[4096];
-        if(snprintf(path,sizeof(path),"%s/rank-%06d.json",directory,ctx->world_rank)<(int)sizeof(path))
-            ctx->status_fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0644);
-        if(ctx->status_fd<0) {
-            ctx->status_failed=1; fprintf(stderr,"cotocoa: cannot write rank status under %s\n",directory); return;
-        }
-    }
-    char record[STATUS_BYTES]; size_t n=0;
-    const char *program=program_name(ctx);
-    n=status_put(record,n,"{\"rank\":%d,\"program\":",ctx->world_rank); n=status_string(record,n,program,512);
-    n=status_put(record,n,",\"phase\":"); n=status_string(record,n,phase,512);
-    n=status_put(record,n,",\"connection_id\":%d,\"step\":%lld,\"sent\":%llu,\"received\":%llu,\"completed\":%llu,\"dropped\":%llu,\"elapsed_seconds\":%.6f,\"detail\":",
-        ctx->current_connection,(long long)ctx->current_step,(unsigned long long)ctx->sent,
-        (unsigned long long)ctx->received,(unsigned long long)ctx->completed,(unsigned long long)ctx->dropped,now-ctx->started);
-    n=status_string(record,n,detail ? detail : "",4);
-    n=status_put(record,n,"}");
-    if(n+1>ctx->status_bytes) ctx->status_bytes=(n/512+1)*512;
-    memset(record+n,' ',ctx->status_bytes-n); record[ctx->status_bytes-1]='\n';
-    if(pwrite(ctx->status_fd,record,ctx->status_bytes,0)==(ssize_t)ctx->status_bytes) { ctx->last_status=now; ctx->status_due=0; ctx->status_waits=!back; }
-    else { ctx->status_failed=1; fprintf(stderr,"cotocoa: cannot write rank status under %s\n",directory); }
-}
 void ctco_guard(const char *operation,double started)
 {
     cotocoa_context *ctx=guard_context;
@@ -132,6 +75,7 @@ void cotocoa_abort(cotocoa_context *ctx,const cotocoa_error *error)
     fflush(stderr);
     if(initialized && !finalized) {
         ctco_status(ctx,"failed",error ? error->message : "unrecoverable error",1);
+        if(ctx) ctco_status_end(ctx,2);
         MPI_Abort(MPI_COMM_WORLD,EXIT_FAILURE);
     }
     exit(EXIT_FAILURE);
@@ -157,7 +101,7 @@ void ctco_wait_request(MPI_Request *request,const char *operation)
     int done=0; MPI_Test(request,&done,MPI_STATUS_IGNORE);
     if(done) return;
     for(double started=MPI_Wtime();;) {
-        ctco_guard(operation,started); MPI_Test(request,&done,MPI_STATUS_IGNORE);
+        ctco_guard(operation,started); ctco_exports_progress(guard_context); MPI_Test(request,&done,MPI_STATUS_IGNORE);
         if(done) { ctco_waited(started); return; }
     }
 }
@@ -295,7 +239,7 @@ int cotocoa_open(const char *name,const char *plan,cotocoa_context **out,cotocoa
     ctco_tell_launcher('o');
     cotocoa_context *ctx=calloc(1,sizeof(*ctx));
     if(!ctx) ctco_fatal(NULL,"cannot allocate Context");
-    ctx->program=-1; ctx->status_fd=ctx->probe=-1; ctx->owns_mpi=!initialized; ctx->current_connection=-1;
+    ctx->program=-1; ctx->probe=-1; ctx->owns_mpi=!initialized; ctx->current_connection=-1;
     ctx->status_directory=getenv("COTOCOA_RUN_DIR");
     MPI_Comm_rank(MPI_COMM_WORLD,&ctx->world_rank); MPI_Comm_size(MPI_COMM_WORLD,&ctx->world_size);
     ctx->started=MPI_Wtime();
@@ -350,18 +294,17 @@ MPI_Fint cotocoa_comm_f(const cotocoa_context *ctx) { return MPI_Comm_c2f(cotoco
 
 /* ---- producer --------------------------------------------------------------- */
 
-int ctco_check_view(const char *name,const cotocoa_array_view *a,int allow_empty,cotocoa_error *error)
+int ctco_check_view(const char *name,const cotocoa_array_view *a,int any_size,cotocoa_error *error)
 {
     if(!a || (a->dtype!=COTOCOA_FLOAT64 && a->dtype!=COTOCOA_FLOAT32 && a->dtype!=COTOCOA_INT32) || a->ndim<1 || a->ndim>3)
         return ctco_fail(error,COTOCOA_INVALID,"%s: needs a float64, float32 or int32 array with one to three dimensions",name);
     uint64_t span=0,elements=1;
-    for(int d=0;d<a->ndim;++d) if(allow_empty && a->shape[d]==0) return COTOCOA_OK;
     for(int d=0;d<a->ndim;++d) {
         if(a->shape[d]<1 || a->strides[d]==INT64_MIN)
             return ctco_fail(error,COTOCOA_INVALID,"%s: the array is empty on dimension %d",name,d+1);
-        if(elements>(uint64_t)INT_MAX/(uint64_t)a->shape[d])
+        if(!any_size && elements>(uint64_t)INT_MAX/(uint64_t)a->shape[d])
             return ctco_fail(error,COTOCOA_INVALID,"%s: the array has more than %d elements",name,INT_MAX);
-        elements*=(uint64_t)a->shape[d];
+        if(!any_size) elements*=(uint64_t)a->shape[d];
         uint64_t stride=(uint64_t)(a->strides[d]<0 ? -a->strides[d] : a->strides[d]);
         if(a->shape[d]>1 && stride>(PTRDIFF_MAX-span)/(uint64_t)(a->shape[d]-1))
             return ctco_fail(error,COTOCOA_INVALID,"%s: overflowing stride",name);
@@ -458,6 +401,7 @@ static int hand_out(cotocoa_context *ctx)
 /* Send what is held here and whose turn has come. */
 static void pump(cotocoa_context *ctx)
 {
+    ctco_exports_progress(ctx);
     if(!ctx->held) return;
     collect_done(ctx);
     while(hand_out(ctx)) {}
@@ -530,9 +474,8 @@ static void send_one(cotocoa_context *ctx,int index,const cotocoa_array_view *a,
     }
     if(!borrowed) {
         if(!ctco_reserve(ctx,index,number,(size_t)n->elements*unit)) ctco_fatal(ctx,"%s: cannot allocate a copy of %lld elements",c->name,(long long)n->elements);
-        const char *base=a->data; char *to=s->buffer; const int64_t *m=s->view.shape,*t=s->view.strides;
-        for(int64_t k=0;k<m[2];++k) for(int64_t j=0;j<m[1];++j,to+=(size_t)m[0]*unit)
-            ctco_copy_line(to,a->dtype,base+j*t[1]+k*t[2],a->dtype,t[0],m[0]);
+        const int64_t *m=s->view.shape,into[3]={1,m[0],m[0]*m[1]};
+        ctco_copy_box(s->buffer,a->dtype,a->data,a->dtype,m,s->view.strides,into);
     }
     if(entry) { entry->route=index; entry->slot=number; entry->serial=s->serial; }
     if(c->kind==CTCO_TASK) { s->state=SLOT_HELD; ++ctx->held; pump(ctx); }
@@ -625,6 +568,7 @@ int cotocoa_flush(cotocoa_context *ctx,cotocoa_error *error)
 {
     if(!ctx || ctx->role!=CTCO_PRODUCER) return ctco_fail(error,COTOCOA_STATE,"flush requires the Context of a sending program");
     double started=MPI_Wtime();
+    ctco_exports_settle(ctx);
     for(int busy=1;busy;) {
         pump(ctx); busy=0;
         for(int i=0;i<ctx->plan.connection_count;++i) if(ctx->routes[i].slots)
@@ -669,16 +613,20 @@ static int receive_impl(cotocoa_context *ctx,const char *name,int kind,cotocoa_m
     }
     if(ctx->ended) return COTOCOA_END;
     ctco_status(ctx,"receive",NULL,0);
-    ctco_notice n; int sender=-1; double started=MPI_Wtime();
-    if(ctx->rank==0) {
-        for(;;) {
-            int there=0; MPI_Status status;
-            MPI_Iprobe(MPI_ANY_SOURCE,TAG_NOTICE,ctx->data_comm,&there,&status);
-            if(!there) { idle(ctx,"receive",started); continue; }
-            sender=status.MPI_SOURCE;
-            MPI_Recv(&n,(int)sizeof(n),MPI_BYTE,sender,TAG_NOTICE,ctx->data_comm,MPI_STATUS_IGNORE);
-            if(n.connection>=0 || !--ctx->byes) break;
+    ctco_notice n; ctco_arrival frame={0}; double started=MPI_Wtime(),since=started;
+    while(ctx->rank==0) {
+        int there=0; MPI_Status status;
+        MPI_Iprobe(MPI_ANY_SOURCE,TAG_NOTICE,ctx->data_comm,&there,&status);
+        if(there) {
+            MPI_Recv(&n,(int)sizeof(n),MPI_BYTE,status.MPI_SOURCE,TAG_NOTICE,ctx->data_comm,MPI_STATUS_IGNORE);
+            if(n.connection<0) { if(!--ctx->byes) break; }
+            else if(n.form==COTOCOA_ARRAY) break;
+            else ctco_expect_frame(ctx,&n);
         }
+        if(ctco_next_frame(ctx,&frame,&there)) { n=frame.notice; break; }
+        if(there) { since=MPI_Wtime(); continue; }
+        if(ctx->arrival_count) { ctx->current_connection=ctx->arrivals[0].notice.connection; ctx->current_step=ctx->arrivals[0].notice.step; }
+        idle(ctx,ctx->arrival_count ? "parts of a frame" : "receive",since);
     }
     MPI_Bcast(&n,(int)sizeof(n),MPI_BYTE,0,ctx->comm); ctco_waited(started);
     if(n.connection<0) { ctx->ended=1; return COTOCOA_END; }
@@ -691,7 +639,7 @@ static int receive_impl(cotocoa_context *ctx,const char *name,int kind,cotocoa_m
     *last=n.sequence;
     cotocoa_message *message=calloc(1,sizeof(*message));
     if(!message) ctco_fatal(ctx,"cannot allocate message for %s",c->name);
-    message->context=ctx; message->sender=sender;
+    message->context=ctx; message->sender=a->first+n.source_rank;
     message->done.connection=n.connection; message->done.slot=n.slot; message->done.sequence=n.sequence;
     cotocoa_metadata *m=&message->metadata;
     m->step=n.step; m->sequence=n.sequence; m->source_rank=n.source_rank; m->has_time=n.has_time; m->time=n.time;
@@ -716,11 +664,11 @@ static int receive_impl(cotocoa_context *ctx,const char *name,int kind,cotocoa_m
             memcpy(message->data,from,bytes); ctco_mark_taken(from,n.sequence);
         } else if(ctx->rank==0) {
             MPI_Request request;
-            MPI_Irecv(message->data,(int)n.elements,ctco_mpi_type(n.dtype),sender,TAG_PAYLOAD+n.connection,ctx->data_comm,&request);
+            MPI_Irecv(message->data,(int)n.elements,ctco_mpi_type(n.dtype),message->sender,TAG_PAYLOAD+n.connection,ctx->data_comm,&request);
             ctco_wait_request(&request,"payload");
         }
         if(ctx->ranks>1) MPI_Bcast(message->data,(int)n.elements,ctco_mpi_type(n.dtype),0,ctx->comm);
-    } else ctco_receive_frame(ctx,&n,message);
+    } else ctco_deliver_frame(ctx,&n,&frame,message);
     ctx->active=message; *out=message;
     ++ctx->received; ctco_status(ctx,"processing",NULL,0);
     return COTOCOA_OK;
@@ -773,8 +721,7 @@ int cotocoa_close(cotocoa_context *ctx,cotocoa_error *e)
             }
     }
     MPI_Comm_free(&ctx->comm); MPI_Comm_free(&ctx->agree_comm); MPI_Comm_free(&ctx->data_comm);
-    ctco_status(ctx,"closed",NULL,1);
-    if(ctx->status_fd>=0) close(ctx->status_fd);
+    ctco_status(ctx,"closed",NULL,1); ctco_status_end(ctx,10);
     guard_context=NULL; ctco_tell_launcher('c');
     for(cotocoa_ticket *t=ctx->tickets;t;) { cotocoa_ticket *next=t->next; t->completed=1; t->context=NULL; t->next=NULL; t=next; }
     ctco_exports_free(ctx);
@@ -786,5 +733,5 @@ int cotocoa_close(cotocoa_context *ctx,cotocoa_error *e)
         free(r->slots); free(r->received); free(r->views); ctco_origin_release(r->origin);
     }
     ctco_shared_close(ctx->probe);
-    int owns=ctx->owns_mpi; free(ctx->routes); ctco_plan_free(p); free(ctx); if(owns) MPI_Finalize(); return COTOCOA_OK;
+    int owns=ctx->owns_mpi; free(ctx->arrivals); free(ctx->routes); ctco_plan_free(p); free(ctx); if(owns) MPI_Finalize(); return COTOCOA_OK;
 }

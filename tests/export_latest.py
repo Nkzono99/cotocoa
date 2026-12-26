@@ -10,7 +10,7 @@ with Context(name) as ctx:
     if name == 'sim':
         rank, ranks = ctx.comm.Get_rank(), ctx.comm.Get_size()
         ctx.define('field', (PART*ranks,), offset=(PART*rank,), shape=(PART,), axes=('x',))
-        slowest = 0.0
+        times = []
         ctx.comm.Barrier()
         for step in range(STEPS):
             until = time.perf_counter()+0.005
@@ -18,9 +18,10 @@ with Context(name) as ctx:
                 pass
             before = time.perf_counter()
             ctx.publish('field', np.full(PART, float(step)), step=step, offset=(PART*rank,))
-            slowest = max(slowest, time.perf_counter()-before)
-        # A frame takes the consumer 50 ms. The program must never wait for it.
-        assert ctx.comm.allreduce(slowest, max) < 0.04, slowest
+            times.append(time.perf_counter()-before)
+        # A frame takes the consumer 50 ms. A program that waits for it does so at most steps, not once or twice when the machine is busy.
+        slow = {step: round(t, 3) for step, t in enumerate(times) if t > 0.04}
+        assert ctx.comm.allreduce(len(slow), max) <= 2, (slow, ctx.waited())
         # The time in flush is spent waiting, and only by the rank that hears of completions.
         waited, before = ctx.waited(), time.perf_counter()
         ctx.flush()

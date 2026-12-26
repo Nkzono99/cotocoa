@@ -158,7 +158,7 @@ def export():
     # The largest that fits into one slot, so that every frame waits for the one before.
     tight = [dict(c, buffer_slots=1) for c in export_cases.connections()]
     couple('export-one-slot', {'sim': (program('export', 'c', 'sim'), 5), 'viewer': (program('export', 'python', 'viewer'), 1)}, tight)
-    sim = lambda test, *arguments: {'sim': (program(test, 'python', 'sim'), 4), 'viewer': (program(test, 'python', 'viewer', *arguments), 1)}
+    sim = lambda test, *arguments: {'sim': (program(test, 'python', 'sim', *arguments), 4), 'viewer': (program(test, 'python', 'viewer', *arguments), 1)}
     peak = {'field': 'field', 'reduce': 'max', 'above': 100}
     couple('export-latest', sim('export_latest'), [
         {'from': 'sim.field', 'to': 'viewer.newest', 'delivery': 'latest'},
@@ -168,6 +168,22 @@ def export():
         {'from': 'sim.field', 'to': 'viewer.whole'}, {'from': 'sim.field', 'to': 'viewer.small', 'selection': {'x': 3}},
         {'from': 'sim.field', 'to': 'viewer.reduced', 'reduce': {'op': 'mean', 'over': ['x']}},
         {'from': 'sim.note', 'to': 'viewer.note'}])
+    # What must not stop for ever: ranks that wait for each other in different calls.
+    first, others = {'field': 'a', 'reduce': 'max', 'above': 0}, [{'from': f'sim.{p}', 'to': f'viewer.{p}'} for p in 'bc']
+    for way, environment in (('', {}), ('-messages', messages)):
+        couple(f'export-order-flush{way}', sim('export_order', 'flush'), [{'from': 'sim.a', 'to': 'viewer.a', 'trigger': first}, *others], environment, seconds=20)
+        for case in ('late', 'together'):
+            couple(f'export-order-{case}{way}', sim('export_order', case), [{'from': f'sim.{p}', 'to': f'viewer.{p}'} for p in ('note', 'a')], environment, seconds=20)
+        couple(f'export-order-latest{way}', sim('export_order', 'latest'), [
+            {'from': 'sim.a', 'to': 'viewer.a', 'trigger': first}, others[0], {'from': 'sim.c', 'to': 'viewer.c', 'delivery': 'latest'}], environment, seconds=20)
+    # NaN, whole numbers that a double cannot hold, and calls in the wrong order.
+    couple('export-values', sim('export_values'), [
+        *({'from': 'sim.field', 'to': f'viewer.{op}', 'reduce': op} for op in ('min', 'max', 'sum')),
+        {'from': 'sim.field', 'to': 'viewer.along_x', 'reduce': {'op': 'max', 'over': ['x']}},
+        *({'from': 'sim.field', 'to': f'viewer.{name}', 'reduce': 'sum', 'trigger': {'field': 'field', 'reduce': op, side: bound}}
+          for name, op, side, bound in (('high', 'max', 'above', 1.0e9), ('low', 'min', 'below', -1.0e9), ('total', 'mean', 'above', 1.0e9))),
+        {'from': 'sim.rows', 'to': 'viewer.one', 'selection': {'id': 2**53+1}},
+        {'from': 'sim.rows', 'to': 'viewer.some', 'selection': {'key': [2**53+1, 2**53+2]}}, {'from': 'sim.sent', 'to': 'viewer.sent'}])
     failing = {'sim': (program('export', 'python', 'sim'), 5), 'viewer': (program('export', 'python', 'viewer'), 1)}
     for label, settings, reason in (
             ('port', {'from': 'sim.psi', 'every': 2}, "does not provide 'psi'; it provides phi, rho, flags"),
@@ -208,9 +224,22 @@ def launch():
                      failure='exceeded timeout_seconds')
     assert 'ranks without a status record: [0, 1, 2, 3]' in text, text
     stalled = pair('stalled', 'python', 'python')
-    text, _ = couple('launch-stalled', stalled, [link()], {'COTOCOA_TEST_STALL': '60'}, seconds=15, failure='exceeded timeout_seconds')
+    text, _ = couple('launch-stalled', stalled, [link()], {'COTOCOA_TEST_STALL': '90'}, seconds=40, failure='exceeded timeout_seconds')
     assert 'producer flush step=99 sent=1' in text and 'consumer open' in text, text
     couple('launch-progress', pair('progress', 'python', 'python'), [link()])
+    # A file system that does not respond: opening a pipe that nobody reads takes for ever. The programs must not wait for it.
+    directory = OUTPUT/'launch-stuck-record-run'
+    directory.mkdir()
+    for rank in range(4):
+        os.mkfifo(directory/f'rank-{rank:06d}.json')
+    path = OUTPUT/'launch-stuck-record.yaml'
+    path.write_text(yaml.safe_dump({'runtime': {'timeout_seconds': 60}, 'connections': [link(), link('text')],
+                                    'programs': {name: {'command': p[0], 'ranks': p[1]} for name, p in simple.items()}}))
+    config = load_config(path)
+    (directory/'cotocoa.plan').write_text(config.text())
+    text = execute('launch-stuck-record', _launch_command('slurm', commands(config), directory, 4, 'stuck'),
+                   {'COTOCOA_PLAN': str(directory/'cotocoa.plan'), 'COTOCOA_RUN_DIR': str(directory)})
+    assert text.count('the file system does not respond') == 4, text
     # Without the controller the library itself gives up after timeout_seconds.
     path = OUTPUT/'launch-stalled.yaml'
     directory = OUTPUT/'native-timeout-run'

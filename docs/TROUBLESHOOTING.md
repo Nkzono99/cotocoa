@@ -40,6 +40,8 @@ cotocoa: rank=2 program=analysis: receive: complete the previous message first
 | `programs without a connection` | どの接続にも現れないプログラムが `programs` にある |
 | `duplicate connection name` | 接続の `name` が重なっている |
 | `points cannot be combined with selection, reduce or columns`・`give either points or line` | `points`・`line` と一緒に使えない項目を書いている |
+| `YAML reads 1e30 as a text` | 指数で書く数に、小数点と符号を付ける（`1.0e+30`） |
+| `stop is before start` | `stop` を `start` 以上にする。`start` の既定値は0 |
 | `trigger needs either above or below` | `trigger` の `above` と `below` は、どちらか1つだけ書く |
 | `latest requires at least two buffer_slots` | `delivery: latest` の接続で `buffer_slots: 1` にしている |
 | `tasks deliver every array as it was submitted` | Taskの接続に、`delivery: latest` や取り出しの項目を書いている |
@@ -127,7 +129,7 @@ cotocoa status /path/to/.cotocoa/runs
 | `consumer`・`flush` | `processing` | 受信側がメッセージを処理している。処理が長いか、完了通知（`complete`）を呼んでいない |
 | `consumer`・`flush` | `completed`・`open` | 受信側が次の受信を呼んでいない。複数プロセスの受信側で、一部のプロセスしか受信を呼んでいない場合もこうなる |
 | `sent`・`publish`・`open` | `receive` | 送信側が利用者のコードの中にいる。計算が長いか、`MPI_COMM_WORLD` を使った通信で止まっている |
-| `publish`・`open` | `parts of a frame`・`definition` | 送信側の一部のプロセスが `publish` を呼んでいない。または、[届くのが遅い](#届くのが遅い) |
+| `publish`・`open` | `parts of a frame` | 送信側の一部のプロセスが `publish` を呼んでいない。または、[届くのが遅い](#届くのが遅い) |
 | 一部が `closed` | `receive` | 別の送信側プログラムがまだ動いている。受信の終端は、すべての送信側が終了したときに届く |
 | 記録がない | 記録がない | どれかのプログラムがContextを開いていない。全プログラムが開くまで、ほかのプログラムは待つ |
 
@@ -202,6 +204,9 @@ runtime:
 | `the array differs in type or dimensions from its definition` | 配列の型か次元数が、`define` と違う |
 | `step N was published before` | 同じ量を、同じステップで2回渡した |
 | `a frame has ... elements, more than ...; select a region or a stride` | 1つのフレームが大きすぎる。範囲を絞るか、間隔を空ける |
+| `define ...: this program has already used send for it` | `send` で送った名前を、後から `define` した。1つの名前は、`send` か `define`・`publish` のどちらかで使う |
+| `two axes have the name ...` | `define` の `axes` に同じ名前が2回ある |
+| `publish_rows ...: call rows_begin for step N first` | （C・Fortran）行の表は、ステップごとに `rows_begin`・`rows_scan`・`publish_rows` の順に、同じ `step` で呼ぶ |
 | `port ... was defined; use publish for it` | `define` した名前で `send` を呼んだ。登録した量は `publish` で渡す |
 
 ### send・submit
@@ -271,7 +276,7 @@ runtime:
   （自分のコミュニケータでの `MPI_Iprobe` など）をときどき呼ぶ。
 - 境目の大きさは、MPIの実装の設定で変えられることがあります。
 
-`trigger` を使った接続では、条件が成り立ったフレームも、次の `wants`・`publish` までは送られません。
+`trigger` を使った接続では、条件が成り立ったフレームも、送信側が次にCoToCoAの関数を呼ぶまでは送られません。
 
 ## 届いた値がおかしい
 

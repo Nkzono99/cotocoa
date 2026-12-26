@@ -41,12 +41,20 @@ static int one_of(const char *text,const char *const *names,int n)
 { for(int i=0;i<n;++i) if(!strcmp(text,names[i])) return i+1; return 0; }
 static const char *const reductions[]={"min","max","sum","mean"};
 
+/* The first integer that is not below a bound, or the last one that is not above it. */
+static int64_t whole(const char *text,double v,int up)
+{
+    int64_t exact; if(integer(text,INT64_MIN,INT64_MAX,&exact)) return exact;
+    v=up ? ceil(v) : floor(v);
+    return v>=9223372036854775807.0 ? INT64_MAX : (v<=-9223372036854775808.0 ? INT64_MIN : (int64_t)v);
+}
 static int range(char **w,int n,ctco_range *ranges,int *used,int capacity)
 {
     if(*used==capacity || n<3 || n>5) return 0;
     ctco_range *r=&ranges[*used]; r->stride=1; r->fixed=n==3;
     if(!copy_name(r->name,w[1]) || !real(w[2],&r->low) || !real(w[n==3 ? 2 : 3],&r->high) ||
        (n==5 && !integer(w[4],1,INT64_MAX,&r->stride))) return 0;
+    r->first=whole(w[2],r->low,1); r->last=whole(w[n==3 ? 2 : 3],r->high,0);
     for(int i=0;i<*used;++i) if(!strcmp(r->name,ranges[i].name)) return 0;
     ++*used; return 1;
 }
@@ -85,7 +93,7 @@ static int connection_line(ctco_plan *p,ctco_connection *c,char **w,int n,const 
     if(!strcmp(key,"select")) return range(w,n,x->ranges,&x->range_count,COTOCOA_MAX_COLUMNS);
     if(!strcmp(key,"trigger_select")) return range(w,n,x->trigger_ranges,&x->trigger_range_count,3);
     if(!strcmp(key,"reduce")) {
-        if(n<2 || n>5 || !(x->reduce=one_of(w[1],reductions,4))) return 0;
+        if(n<2 || n>5 || x->reduce || !(x->reduce=one_of(w[1],reductions,4))) return 0;
         for(int i=2;i<n;++i) if(!copy_name(x->over[x->over_count++],w[i])) return 0;
         return 1;
     }
@@ -101,7 +109,7 @@ static int connection_line(ctco_plan *p,ctco_connection *c,char **w,int n,const 
         ++x->point_count; return 1;
     }
     if(!strcmp(key,"columns")) {
-        if(n<2 || n>COTOCOA_MAX_COLUMNS+1) return 0;
+        if(n<2 || n>COTOCOA_MAX_COLUMNS+1 || x->column_count) return 0;
         for(int i=1;i<n;++i) if(!copy_name(x->columns[x->column_count++],w[i])) return 0;
         return 1;
     }
@@ -122,6 +130,7 @@ static const char *validate(ctco_plan *p)
         produces[c->producer]=consumes[c->consumer]=1;
         if(c->kind==CTCO_TASK && (c->delivery!=CTCO_ALL || x->given)) return "a task connection delivers every array as it was submitted";
         if(c->delivery==CTCO_LATEST && c->slots<2) return "latest needs at least two slots";
+        if(x->stop<x->start) return "stop is before start";
         if(x->point_count && (x->range_count || x->reduce || x->column_count)) return "points cannot be combined with select, reduce or columns";
         if(x->trigger_range_count && !x->trigger) return "trigger_select needs a trigger";
         for(int j=0;j<i;++j) {

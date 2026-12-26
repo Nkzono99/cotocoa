@@ -22,6 +22,7 @@ typedef struct {
 typedef struct {
     char name[64];
     double low, high;
+    int64_t first, last;    /* the integers between them, without the rounding of a double */
     int64_t stride;
     int fixed;              /* a single plane: the axis disappears from the result */
 } ctco_range;

@@ -38,6 +38,9 @@ def test_every_extraction_is_read(tmp_path):
     (SMALL.replace('4 2', '4 3')+'task\n', 'multiple of the group size'), (SMALL.replace('from a x\n', '')+'task\n', 'needs `from` and `to`'),
     (SMALL.replace('4 2', '')+'latest\nslots 1\n', 'at least two slots'), (SMALL.replace('4 2', '')+'point 1 2\npoint 1\n', 'invalid line'),
     (SMALL.replace('4 2', '')+'point 1\nselect x 1\n', 'points cannot be combined'),
+    (SMALL.replace('4 2', '')+'reduce max x y z\nreduce max x y z\n', 'invalid line'),
+    (SMALL.replace('4 2', '')+'columns a b\ncolumns a b\n', 'invalid line'),
+    (SMALL.replace('4 2', '')+'start 5\nstop 4\n', 'stop is before start'),
     (SMALL.replace('4 2', '')+'trigger_select x 1\n', 'needs a trigger'), ('x'*5000, 'line too long'),
 ])
 def test_errors_are_explained(tmp_path, text, reason):

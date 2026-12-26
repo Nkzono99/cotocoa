@@ -21,8 +21,14 @@ with Context(name) as ctx:
             with message:
                 delay=time.time()-message.time
                 assert delay<2.0,f'step {message.step} arrived {delay:.2f} s after it was sent'
-                # Written on the phase change, although this rank opened less than a second ago.
-                status=json.loads(record.read_text())
+                # Written on the phase change, by a thread, although this rank opened less than a second ago.
+                until,status=time.time()+2,{}
+                while time.time()<until and (status.get('phase'),status.get('received'))!=('processing',count+1):
+                    time.sleep(0.01)
+                    try:
+                        status=json.loads(record.read_text())
+                    except ValueError:
+                        pass
                 assert status['phase']=='processing' and status['received']==count+1,status
                 count+=1
         assert count==4

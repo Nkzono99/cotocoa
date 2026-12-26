@@ -241,7 +241,7 @@ program simulation
   type(ctca_context) :: ctx
 
   ! MPI_Init と ctx%open より前に呼ぶ
-  if (ctca_launch_rank() >= ctca_launch_size() - viewers) then
+  if (ctca_launch_size() > viewers .and. ctca_launch_rank() >= ctca_launch_size() - viewers) then
     call ctca_launch('python viewer.py')           ! 受け手になる。始められれば戻らない
   end if
 
@@ -318,11 +318,11 @@ rank=2 analysis closed step=5 sent=0 received=10 completed=10 dropped=0
 | `open` | Contextを開いた |
 | `consumer` | （送信側）受信側の完了通知を待っている。送信バッファに空きが無い |
 | `worker` | （送信側）Taskを出す空きができるのを待っている |
-| `flush`・`ticket-completion` | （送信側）`flush` や `close`、Ticketの `wait` で、完了を待っている |
+| `flush`・`ticket-completion`・`definition` | （送信側）`flush` や `close`、Ticketの `wait` で、完了を待っている |
 | `sent` | （送信側）`send`・`submit` を終えて、利用者の計算に戻った |
 | `publish` | （送信側）`publish` でフレームを送り、利用者の計算に戻った |
 | `receive` | （受信側）次のメッセージが届くのを待っている |
-| `definition`・`parts of a frame`・`rows`・`payload` | （受信側）届き始めたメッセージの、残りの部分を待っている |
+| `parts of a frame`・`rows`・`payload` | （受信側）届き始めたメッセージの、残りの部分を待っている |
 | `processing` | （受信側）メッセージを受け取り、利用者の処理に入った |
 | `completed` | （受信側）完了通知を終えて利用者の処理に戻った |
 | `trigger`・`room for a frame` | （送信側）取り出すかどうかの判定を、プロセス間で待ち合わせている |
@@ -333,6 +333,7 @@ rank=2 analysis closed step=5 sent=0 received=10 completed=10 dropped=0
 たとえば `sent`・`publish`・`processing` が続いているプロセスは、利用者の計算をしている最中です。
 
 送信側の記録は、間隔を空けて書きます。続けて送っている間、`step` と件数は1秒ほど前のものになることがあります。
+記録は別のスレッドが書くので、共有ディスクの応答が遅くても、計算は待ちません。
 
 `ranks without a status record` と表示されたプロセスは、一度も状態を記録していません。
 Contextを開く前に終了したか、まだ開いていないことを表します。
