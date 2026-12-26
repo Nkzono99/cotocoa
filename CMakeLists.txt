@@ -15,6 +15,10 @@ target_compile_features(cotocoa PRIVATE c_std_11)
 if(NOT WIN32)
     target_link_libraries(cotocoa PRIVATE m)
 endif()
+# The Intel compiler optimises when it is told nothing, others do not.
+if(NOT WIN32 AND NOT CMAKE_BUILD_TYPE AND NOT CMAKE_C_FLAGS)
+    target_compile_options(cotocoa PRIVATE -O2)
+endif()
 target_include_directories(cotocoa PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
