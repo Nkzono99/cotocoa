@@ -556,13 +556,12 @@ static double load(const char *p,int dtype)
     if(dtype==COTOCOA_FLOAT64) return *(const double *)p;
     return dtype==COTOCOA_FLOAT32 ? (double)*(const float *)p : (double)*(const int32_t *)p;
 }
-/* n values from a strided line of the array to consecutive ones of the frame. */
-static void copy_line(char *to,int wire,const char *from,int dtype,int64_t stride,int64_t n)
+void ctco_copy_line(char *to,int wire,const char *from,int dtype,int64_t stride,int64_t n)
 {
     size_t unit=ctco_itemsize(dtype);
     if(wire==dtype && stride==(int64_t)unit) memcpy(to,from,(size_t)n*unit);
-    else if(wire==dtype && unit==8) { int64_t *a=(int64_t *)to; for(int64_t i=0;i<n;++i) a[i]=*(const int64_t *)(from+i*stride); }
-    else if(wire==dtype) { int32_t *a=(int32_t *)to; for(int64_t i=0;i<n;++i) a[i]=*(const int32_t *)(from+i*stride); }
+    else if(wire==dtype && unit==8) for(int64_t i=0;i<n;++i) memcpy(to+8*i,from+i*stride,8);
+    else if(wire==dtype) for(int64_t i=0;i<n;++i) memcpy(to+4*i,from+i*stride,4);
     else if(wire==COTOCOA_FLOAT32) { float *a=(float *)to; for(int64_t i=0;i<n;++i) a[i]=(float)*(const double *)(from+i*stride); }
     else { double *a=(double *)to; for(int64_t i=0;i<n;++i) a[i]=load(from+i*stride,dtype); }
 }
@@ -572,7 +571,7 @@ static void fold_line(double *to,int into,int op,const char *from,int dtype,int6
     double line[BLOCK];
     for(int64_t done=0;done<n;) {
         int64_t m=n-done<BLOCK ? n-done : BLOCK;
-        copy_line((char *)line,COTOCOA_FLOAT64,from+done*stride,dtype,stride,m);
+        ctco_copy_line((char *)line,COTOCOA_FLOAT64,from+done*stride,dtype,stride,m);
         if(into) {
             double *a=to+done;
             if(op==CTCO_SUM) for(int64_t i=0;i<m;++i) a[i]+=line[i];
@@ -611,7 +610,7 @@ static void walk(const selection *s,const share *m,const int *reduced,int op,int
     for(int64_t k=0;k<n[2];++k) for(int64_t j=0;j<n[1];++j) {
         const char *line=base+j*from[1]+k*from[2]; char *out=to+(size_t)(j*into[1]+k*into[2])*unit;
         if(op) fold_line((double *)out,into[0]!=0,op,line,a->dtype,from[0],n[0]);
-        else copy_line(out,wire,line,a->dtype,from[0],n[0]);
+        else ctco_copy_line(out,wire,line,a->dtype,from[0],n[0]);
     }
 }
 static void pack(export *e,const cotocoa_array_view *a,const int64_t *origin,char *to)

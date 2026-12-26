@@ -498,12 +498,8 @@ static void send_one(cotocoa_context *ctx,int index,const cotocoa_array_view *a,
     if(!borrowed) {
         if(!ctco_reserve(ctx,index,number,(size_t)n->elements*unit)) ctco_fatal(ctx,"%s: cannot allocate a copy of %lld elements",c->name,(long long)n->elements);
         const char *base=a->data; char *to=s->buffer; const int64_t *m=s->view.shape,*t=s->view.strides;
-        for(int64_t k=0;k<m[2];++k) for(int64_t j=0;j<m[1];++j) {
-            const char *from=base+j*t[1]+k*t[2];
-            if(t[0]==(int64_t)unit || m[0]==1) memcpy(to,from,(size_t)m[0]*unit);
-            else for(int64_t i=0;i<m[0];++i) memcpy(to+(size_t)i*unit,from+i*t[0],unit);
-            to+=(size_t)m[0]*unit;
-        }
+        for(int64_t k=0;k<m[2];++k) for(int64_t j=0;j<m[1];++j,to+=(size_t)m[0]*unit)
+            ctco_copy_line(to,a->dtype,base+j*t[1]+k*t[2],a->dtype,t[0],m[0]);
     }
     if(entry) { entry->route=index; entry->slot=number; entry->serial=s->serial; }
     if(c->kind==CTCO_TASK) { s->state=SLOT_HELD; ++ctx->held; pump(ctx); }

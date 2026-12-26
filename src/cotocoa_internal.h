@@ -128,6 +128,8 @@ void ctco_shared_unmap(char *data, size_t bytes);
 void ctco_place(char *frame, const int64_t *whole, const int64_t *offset, const int64_t *shape, const char *part, size_t unit);
 
 /* cotocoa_export.c */
+/* n values from a strided line of an array to consecutive ones of type `wire`. */
+void ctco_copy_line(char *to, int wire, const char *from, int dtype, int64_t stride, int64_t n);
 void ctco_exports_finish(cotocoa_context *ctx);
 void ctco_exports_free(cotocoa_context *ctx);
 void ctco_receive_frame(cotocoa_context *ctx, const ctco_notice *notice, cotocoa_message *message);
