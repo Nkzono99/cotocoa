@@ -568,10 +568,12 @@ void ctco_copy_line(char *to,int wire,const char *from,int dtype,int64_t stride,
 /* A line of the array into one number (into==0) or into consecutive ones. */
 static void fold_line(double *to,int into,int op,const char *from,int dtype,int64_t stride,int64_t n)
 {
-    double line[BLOCK];
+    double copy[BLOCK];
+    /* Not for the sum over a line: its rounding would depend on how the array is aligned. */
+    int direct=dtype==COTOCOA_FLOAT64 && stride==8 && (into || op!=CTCO_SUM);
     for(int64_t done=0;done<n;) {
-        int64_t m=n-done<BLOCK ? n-done : BLOCK;
-        ctco_copy_line((char *)line,COTOCOA_FLOAT64,from+done*stride,dtype,stride,m);
+        int64_t m=n-done<BLOCK ? n-done : BLOCK; const double *line=direct ? (const double *)(from+done*stride) : copy;
+        if(!direct) ctco_copy_line((char *)copy,COTOCOA_FLOAT64,from+done*stride,dtype,stride,m);
         if(into) {
             double *a=to+done;
             if(op==CTCO_SUM) for(int64_t i=0;i<m;++i) a[i]+=line[i];
