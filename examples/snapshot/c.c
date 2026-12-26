@@ -7,7 +7,7 @@ int main(int argc, char **argv)
     cotocoa_context *ctx = NULL;
     cotocoa_error error = {0};
     if (argc != 2) return 2;
-    if (cotocoa_open(argv[1], "cotocoa.yaml", &ctx, &error)) cotocoa_abort(ctx,&error);
+    if (cotocoa_open(argv[1], NULL, &ctx, &error)) cotocoa_abort(ctx,&error);
     int rank;
     MPI_Comm_rank(cotocoa_comm(ctx), &rank);
     if (!strcmp(argv[1],"producer")) {
@@ -38,5 +38,6 @@ int main(int argc, char **argv)
         }
     }
     if(cotocoa_close(ctx,&error)) cotocoa_abort(NULL,&error);
+    puts("PASS snapshot example C");
     return 0;
 }

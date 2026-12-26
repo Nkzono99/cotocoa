@@ -3,7 +3,7 @@ import numpy as np
 from cotocoa import Context
 
 name=sys.argv[1]
-with Context(name,config='tasks.yaml') as ctx:
+with Context(name) as ctx:
     if name=='producer':
         tickets=[ctx.submit('sum',np.arange(3,dtype=np.float64)+step,step=step) for step in range(10)]
         for ticket in tickets:

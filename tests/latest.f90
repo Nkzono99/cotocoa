@@ -9,7 +9,7 @@ program latest
   real(c_double), allocatable :: received(:)
   integer :: rank,ierr,step,i,count,source,last(2)
   logical :: available
-  character(len=1024) :: name,config
+  character(len=1024) :: name
   interface
     function usleep(microseconds) bind(c,name='usleep') result(rc)
       import
@@ -18,8 +18,7 @@ program latest
     end function
   end interface
   call get_command_argument(1,name)
-  call get_command_argument(2,config)
-  call ctx%open(trim(name),config=trim(config))
+  call ctx%open(trim(name))
   call MPI_Comm_rank(ctx%comm(),rank,ierr)
   if(trim(name)=='producer') then
     do step=1,50

@@ -30,7 +30,7 @@ static void store(char *pointer, int dtype, double v)
 
 int main(int argc, char **argv)
 {
-    if (argc != 3) return 2;
+    if (argc != 2) return 2;
     int dtype = atoi(getenv("COTOCOA_TEST_DTYPE"));
     int ndim = atoi(getenv("COTOCOA_TEST_NDIM"));
     int mode = getenv("COTOCOA_TEST_LOAN") ? atoi(getenv("COTOCOA_TEST_LOAN")) : 0;
@@ -38,7 +38,7 @@ int main(int argc, char **argv)
     int64_t shape[3] = {3, ndim>=2 ? 5 : 1, ndim>=3 ? 7 : 1};
     cotocoa_context *ctx = NULL;
     cotocoa_error error = {0};
-    if (cotocoa_open(argv[1],argv[2],&ctx,&error)) cotocoa_abort(ctx,&error);
+    if (cotocoa_open(argv[1],NULL,&ctx,&error)) cotocoa_abort(ctx,&error);
     int rank; MPI_Comm_rank(cotocoa_comm(ctx),&rank);
     if (!strcmp(argv[1],"producer")) {
         char storage[6*5*7*8];

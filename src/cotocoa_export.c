@@ -1,0 +1,949 @@
+/* Data export: the ranks of a program publish what they own, and every connection
+ * takes the part it was configured for.
+ *
+ * Each rank packs only its own share and sends it straight to the consumer, which
+ * puts the shares together; nothing is gathered inside the program. Rank 0 also
+ * sends the notice of the frame and keeps count of how many the consumer still has.
+ * The ranks agree on a frame without waiting for each other where that is possible:
+ * whether a `latest` connection has room is decided one step ahead, and the value of
+ * a trigger is reduced while the program goes on. */
+#include "cotocoa_internal.h"
+#include <limits.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define BLOCK 512       /* rows examined at a time */
+
+/* The selected points of a grid: point k of an axis is at low + k*stride. */
+typedef struct { int64_t low[3], stride[3], count[3]; int fixed[3]; } selection;
+/* The selected points that this rank owns: first <= k < first+count. */
+typedef struct { int64_t first[3], count[3]; } share;
+/* One grid point's contribution to an interpolated point. */
+typedef struct { int64_t node[3], point; double weight; } term;
+
+typedef struct {
+    double *values;     /* rows one after the other, in the wire type */
+    size_t used, capacity;
+} lane;
+
+typedef struct {
+    char name[64];
+    int form, used;
+    cotocoa_grid grid;
+    int column_count, id_column;
+    char columns[COTOCOA_MAX_COLUMNS][64], time_unit[64];
+    /* the rows of the current step */
+    cotocoa_column now[COTOCOA_MAX_COLUMNS];
+    cotocoa_row_filter filters[COTOCOA_MAX_COLUMNS];
+    int filter_count, lane_count;
+} port;
+
+typedef struct {
+    int connection, port, trigger_port;     /* ports: -1 until defined */
+    /* what this rank contributes */
+    int dtype, wire, combine;               /* combine: shares overlap in the result */
+    int contributes;
+    selection chosen;
+    share mine;
+    int reduced[3];
+    int64_t part_offset[3], part_shape[3];  /* place in the result */
+    int64_t part_elements;
+    term *terms; int64_t term_count;
+    int64_t needed_low[3], needed_high[3];  /* box of grid points; empty if high < low */
+    /* rows */
+    int column_count, columns[COTOCOA_MAX_COLUMNS];
+    int range_column[COTOCOA_MAX_COLUMNS];
+    lane *lanes; int lane_count;
+    /* result */
+    int out_ndim; int64_t out_shape[3], out_elements;
+    int64_t *definition; int definition_words; MPI_Request definition_request;  /* rank 0 */
+    /* the current step */
+    int64_t step; int have_step, active, packed, evaluated, slot;
+    cotocoa_send_options options;
+    int64_t row_elements;
+    /* room for the next frame of a `latest` connection */
+    int deciding, decision; int64_t decision_step; MPI_Request decision_request;
+    /* trigger */
+    selection watched; share watched_mine; double watched_count;
+    int undecided; double local, global; MPI_Request trigger_request;
+} export;
+
+struct ctco_exports {
+    port *ports; int port_count;
+    export *list; int count;
+    int checked, undecided;
+};
+
+/* ---- definitions --------------------------------------------------------------- */
+
+static struct ctco_exports *exports_of(cotocoa_context *ctx)
+{
+    if(ctx->exports) return ctx->exports;
+    struct ctco_exports *x=calloc(1,sizeof(*x));
+    ctco_plan *p=&ctx->plan;
+    if(x) x->list=calloc((size_t)p->connection_count,sizeof(export));
+    if(!x || !x->list) ctco_fatal(ctx,"cannot allocate exports");
+    for(int i=0;i<p->connection_count;++i) {
+        ctco_connection *c=&p->connections[i];
+        if(c->producer!=ctx->program || c->kind!=CTCO_STREAM) continue;
+        export *e=&x->list[x->count++];
+        e->connection=i; e->port=e->trigger_port=-1;
+        e->decision_request=e->trigger_request=e->definition_request=MPI_REQUEST_NULL;
+    }
+    ctx->exports=x; return x;
+}
+static ctco_connection *connection_of(cotocoa_context *ctx,const export *e)
+{ return &ctx->plan.connections[e->connection]; }
+static int find_port(const struct ctco_exports *x,const char *name)
+{
+    for(int i=0;i<x->port_count;++i) if(!strcmp(x->ports[i].name,name)) return i;
+    return -1;
+}
+/* 1 if a connection takes this port or watches it for its trigger. */
+static int add_port(cotocoa_context *ctx,const char *name,int form,port **out,cotocoa_error *error)
+{
+    if(!ctx || ctx->role!=CTCO_PRODUCER || !name || !*name || strlen(name)>63)
+        return ctco_fail(error,COTOCOA_STATE,"define requires the Context of a sending program and a name of at most 63 characters");
+    struct ctco_exports *x=exports_of(ctx);
+    if(x->checked) return ctco_fail(error,COTOCOA_STATE,"%s: define every port before the first wants or publish",name);
+    if(find_port(x,name)>=0) return ctco_fail(error,COTOCOA_STATE,"port %s is defined twice",name);
+    port *grown=realloc(x->ports,(size_t)(x->port_count+1)*sizeof(port));
+    if(!grown) return ctco_fail(error,COTOCOA_MEMORY,"cannot allocate port %s",name);
+    x->ports=grown; port *q=&grown[x->port_count++]; memset(q,0,sizeof(*q));
+    strcpy(q->name,name); q->form=form; *out=q;
+    for(int i=0;i<x->count;++i) {
+        ctco_connection *c=connection_of(ctx,&x->list[i]);
+        if(!strcmp(c->source_port,name)) { x->list[i].port=x->port_count-1; q->used=ctx->routes[x->list[i].connection].published=1; }
+        if(c->extract.trigger && !strcmp(c->extract.trigger_port,name)) { x->list[i].trigger_port=x->port_count-1; q->used=1; }
+    }
+    return q->used;
+}
+static int axis_of(const cotocoa_grid *g,const char *name)
+{
+    for(int d=0;d<g->ndim;++d) if(!strcmp(g->axes[d],name)) return d;
+    return -1;
+}
+static void axis_names(const cotocoa_grid *g,char *out)
+{
+    out[0]='\0';
+    for(int d=0;d<g->ndim;++d) { if(d) strcat(out,", "); strcat(out,g->axes[d]); }
+}
+/* Turn the configured ranges into grid points. Negative positions count from the end. */
+static int choose(const char *where,const cotocoa_grid *g,const ctco_range *ranges,int count,selection *s,cotocoa_error *error)
+{
+    char names[256]; axis_names(g,names);
+    for(int d=0;d<3;++d) { s->low[d]=0; s->stride[d]=1; s->count[d]=d<g->ndim ? g->shape[d] : 1; s->fixed[d]=d>=g->ndim; }
+    for(int i=0;i<count;++i) {
+        const ctco_range *r=&ranges[i]; int d=axis_of(g,r->name);
+        if(d<0) return ctco_fail(error,COTOCOA_INVALID,"connection %s: the grid has no axis '%s'; it has %s",where,r->name,names);
+        double low=r->low<0 ? r->low+(double)g->shape[d] : r->low,high=r->high<0 ? r->high+(double)g->shape[d] : r->high;
+        if(low!=floor(low) || high!=floor(high) || low<0 || high<low || high>(double)(g->shape[d]-1))
+            return ctco_fail(error,COTOCOA_INVALID,"connection %s: selection %s [%g, %g] is not within the grid points 0 to %lld",
+                             where,r->name,r->low,r->high,(long long)(g->shape[d]-1));
+        s->low[d]=(int64_t)low; s->stride[d]=r->stride; s->count[d]=((int64_t)high-(int64_t)low)/r->stride+1; s->fixed[d]=r->fixed;
+    }
+    return COTOCOA_OK;
+}
+static int64_t ceil_div(int64_t a,int64_t b) { return a>0 ? (a+b-1)/b : 0; }
+static int intersect(const cotocoa_grid *g,const selection *s,share *m)
+{
+    int any=1;
+    for(int d=0;d<3;++d) {
+        int64_t offset=d<g->ndim ? g->offset[d] : 0,owned=d<g->ndim ? g->count[d] : 1;
+        int64_t first=ceil_div(offset-s->low[d],s->stride[d]),last=offset+owned-1-s->low[d];
+        int64_t end=owned<1 || last<0 ? 0 : last/s->stride[d]+1;
+        if(end>s->count[d]) end=s->count[d];
+        m->first[d]=first; m->count[d]=end>first ? end-first : 0;
+        if(!m->count[d]) any=0;
+    }
+    if(!any) for(int d=0;d<3;++d) m->count[d]=0;
+    return any;
+}
+static void widen(export *e,int d,int64_t low,int64_t high)
+{
+    if(low<e->needed_low[d]) e->needed_low[d]=low;
+    if(high>e->needed_high[d]) e->needed_high[d]=high;
+}
+/* Interpolation between grid points becomes a sum of weighted points, each added by
+ * the rank that owns it, so no rank needs its neighbour's values. */
+static int choose_points(cotocoa_context *ctx,export *e,const cotocoa_grid *g,cotocoa_error *error)
+{
+    ctco_connection *c=connection_of(ctx,e); ctco_extract *x=&c->extract;
+    if(x->point_ndim!=g->ndim) return ctco_fail(error,COTOCOA_INVALID,"connection %s: points need %d coordinates",c->name,g->ndim);
+    e->combine=CTCO_SUM; e->out_ndim=1; e->out_shape[0]=x->point_count;
+    int64_t first=x->point_count,last=-1; size_t capacity=0;
+    for(int64_t p=0;p<x->point_count;++p) {
+        int64_t base[3]={0,0,0}; double f[3]={0,0,0};
+        for(int d=0;d<g->ndim;++d) {
+            double v=x->points[p][d];
+            if(v<0 || v>(double)(g->shape[d]-1)) return ctco_fail(error,COTOCOA_INVALID,
+                "connection %s: point %lld has %s=%g outside the grid points 0 to %lld",c->name,(long long)p+1,g->axes[d],v,(long long)(g->shape[d]-1));
+            base[d]=(int64_t)floor(v); f[d]=v-(double)base[d];
+        }
+        for(int corner=0;corner<8;++corner) {
+            term t={.point=p,.weight=1}; int mine=1;
+            for(int d=0;d<3;++d) {
+                int up=corner>>d&1; t.node[d]=base[d]+up; t.weight*=up ? f[d] : 1-f[d];
+                if(d<g->ndim && (t.node[d]<g->offset[d] || t.node[d]>=g->offset[d]+g->count[d])) mine=0;
+            }
+            if(t.weight==0 || !mine) continue;
+            if((size_t)e->term_count==capacity) {
+                term *grown=realloc(e->terms,(capacity=2*capacity+64)*sizeof(term));
+                if(!grown) return ctco_fail(error,COTOCOA_MEMORY,"cannot allocate the points of %s",c->name);
+                e->terms=grown;
+            }
+            e->terms[e->term_count++]=t;
+            for(int d=0;d<3;++d) widen(e,d,t.node[d],t.node[d]);
+            if(p<first) first=p;
+            if(p>last) last=p;
+        }
+    }
+    e->contributes=e->term_count>0;
+    e->part_offset[0]=e->contributes ? first : 0; e->part_shape[0]=e->contributes ? last-first+1 : 0;
+    return COTOCOA_OK;
+}
+static int choose_grid(cotocoa_context *ctx,export *e,const cotocoa_grid *g,char out_axes[3][64],cotocoa_error *error)
+{
+    ctco_connection *c=connection_of(ctx,e); ctco_extract *x=&c->extract;
+    if(x->column_count || x->sample!=1) return ctco_fail(error,COTOCOA_INVALID,"connection %s: %s is a grid; columns and sample are for rows",c->name,c->source_port);
+    for(int d=0;d<3;++d) { e->needed_low[d]=INT64_MAX; e->needed_high[d]=-1; e->part_shape[d]=e->out_shape[d]=1; }
+    e->dtype=x->dtype ? x->dtype : g->dtype;
+    if(!x->dtype && g->dtype==COTOCOA_INT32 && (x->point_count || x->reduce>=CTCO_SUM)) e->dtype=COTOCOA_FLOAT64;
+    if(x->point_count) { strcpy(out_axes[0],"point"); e->wire=COTOCOA_FLOAT64; return choose_points(ctx,e,g,error); }
+    int rc=choose(c->name,g,x->ranges,x->range_count,&e->chosen,error); if(rc) return rc;
+    if(x->reduce) {
+        e->combine=x->reduce==CTCO_MEAN ? CTCO_SUM : x->reduce;
+        for(int d=0;d<g->ndim && !x->over_count;++d) e->reduced[d]=1;
+        for(int i=0;i<x->over_count;++i) {
+            int d=axis_of(g,x->over[i]); char names[256]; axis_names(g,names);
+            if(d<0) return ctco_fail(error,COTOCOA_INVALID,"connection %s: cannot reduce over '%s'; the grid has %s",c->name,x->over[i],names);
+            e->reduced[d]=1;
+        }
+    }
+    e->wire=e->combine ? COTOCOA_FLOAT64 : e->dtype;
+    if(e->wire!=g->dtype && e->wire!=COTOCOA_FLOAT64 && g->dtype!=COTOCOA_FLOAT64)
+        return ctco_fail(error,COTOCOA_INVALID,"connection %s: cannot send this grid as another type",c->name);
+    e->contributes=intersect(g,&e->chosen,&e->mine);
+    for(int d=0;d<g->ndim;++d) {
+        if(e->contributes) widen(e,d,e->chosen.low[d]+e->mine.first[d]*e->chosen.stride[d],
+                                 e->chosen.low[d]+(e->mine.first[d]+e->mine.count[d]-1)*e->chosen.stride[d]);
+        if(e->chosen.fixed[d] || e->reduced[d]) continue;
+        int o=e->out_ndim++; e->out_shape[o]=e->chosen.count[d]; strcpy(out_axes[o],g->axes[d]);
+        e->part_offset[o]=e->mine.first[d]; e->part_shape[o]=e->mine.count[d];
+    }
+    for(int d=g->ndim;d<3 && e->contributes;++d) widen(e,d,0,0);
+    if(!e->out_ndim) { e->out_ndim=1; strcpy(out_axes[0],"value"); }
+    if(!e->contributes) for(int d=0;d<3;++d) { e->part_offset[d]=0; e->part_shape[d]=0; }
+    return COTOCOA_OK;
+}
+
+/* The definition a consumer needs to put frames together, as 64-bit words. */
+enum { D_FORM, D_DTYPE, D_WIRE, D_COMBINE, D_REDUCE, D_NDIM, D_SHAPE, D_AXES=D_SHAPE+3, D_UNITS=D_AXES+24, D_TIME_UNIT=D_UNITS+8,
+       D_GRID_NDIM=D_TIME_UNIT+8, D_GRID_SHAPE, D_GRID_AXES=D_GRID_SHAPE+3, D_LOW=D_GRID_AXES+24, D_STRIDE=D_LOW+3, D_COUNT=D_STRIDE+3,
+       D_REDUCED=D_COUNT+3, D_REDUCED_POINTS=D_REDUCED+3, D_POINTS, D_COLUMN_COUNT, D_PARTS, D_HEAD };
+enum { PART_WORDS=7 };  /* rank, offset, shape */
+
+/* Kept until the first frame: a consumer that gets none does not ask for it. */
+static void build_definition(cotocoa_context *ctx,export *e,const port *q,char out_axes[3][64])
+{
+    ctco_connection *c=connection_of(ctx,e); ctco_extract *x=&c->extract;
+    int64_t part[PART_WORDS]={ctx->rank}; int parts=0;
+    for(int d=0;d<3;++d) { part[1+d]=e->part_offset[d]; part[4+d]=e->part_shape[d]; }
+    if(!e->contributes) part[0]=-1;
+    int64_t *all=NULL;
+    if(ctx->rank==0 && !(all=malloc((size_t)ctx->ranks*sizeof(part)))) ctco_fatal(ctx,"cannot allocate the definition of %s",c->name);
+    MPI_Gather(part,PART_WORDS,MPI_INT64_T,all,PART_WORDS,MPI_INT64_T,0,ctx->agree_comm);
+    if(ctx->rank!=0) return;
+    for(int r=0;r<ctx->ranks;++r) if(all[r*PART_WORDS]>=0 && q->form==COTOCOA_GRID)
+        memmove(&all[PART_WORDS*parts++],&all[PART_WORDS*r],sizeof(part));
+    size_t words=D_HEAD+(size_t)parts*PART_WORDS+(size_t)x->point_count*3+(size_t)e->column_count*8;
+    if(words>INT_MAX) ctco_fatal(ctx,"%s has too many parts",c->name);
+    int64_t *w=calloc(words,sizeof(*w)); if(!w) ctco_fatal(ctx,"cannot allocate the definition of %s",c->name);
+    w[D_FORM]=q->form; w[D_DTYPE]=e->dtype; w[D_WIRE]=e->wire; w[D_COMBINE]=e->combine; w[D_REDUCE]=x->reduce;
+    w[D_NDIM]=e->out_ndim; w[D_REDUCED_POINTS]=1; w[D_POINTS]=x->point_count; w[D_COLUMN_COUNT]=e->column_count; w[D_PARTS]=parts;
+    for(int d=0;d<3;++d) {
+        w[D_SHAPE+d]=e->out_shape[d]; memcpy(&w[D_AXES+8*d],out_axes[d],64);
+        w[D_LOW+d]=e->chosen.low[d]; w[D_STRIDE+d]=e->chosen.stride[d]; w[D_COUNT+d]=e->chosen.count[d]; w[D_REDUCED+d]=e->reduced[d];
+        if(e->reduced[d]) w[D_REDUCED_POINTS]*=e->chosen.count[d];
+        if(q->form==COTOCOA_GRID) { w[D_GRID_SHAPE+d]=q->grid.shape[d]; memcpy(&w[D_GRID_AXES+8*d],q->grid.axes[d],64); }
+    }
+    if(q->form==COTOCOA_GRID) { w[D_GRID_NDIM]=q->grid.ndim; memcpy(&w[D_UNITS],q->grid.units,64); memcpy(&w[D_TIME_UNIT],q->grid.time_unit,64); }
+    else memcpy(&w[D_TIME_UNIT],q->time_unit,64);
+    int64_t *tail=w+D_HEAD; memcpy(tail,all,(size_t)parts*sizeof(part)); tail+=parts*PART_WORDS; free(all);
+    if(x->point_count) memcpy(tail,x->points,(size_t)x->point_count*3*sizeof(double));
+    tail+=x->point_count*3;
+    for(int i=0;i<e->column_count;++i,tail+=8) strcpy((char *)tail,q->columns[e->columns[i]]);
+    e->definition=w; e->definition_words=(int)words;
+}
+static void allocate_parts(cotocoa_context *ctx,export *e,const char *name,cotocoa_error *error,int *rc)
+{
+    double total=1; e->out_elements=e->part_elements=1;
+    for(int d=0;d<3;++d) { total*=(double)e->out_shape[d]; e->out_elements*=e->out_shape[d]; e->part_elements*=e->part_shape[d]; }
+    if(total>INT_MAX) { *rc=ctco_fail(error,COTOCOA_INVALID,"connection %s: a frame has %.3g elements, more than %d; select a region or a stride",name,total,INT_MAX); return; }
+    if(!e->contributes) return;
+    for(int s=0;s<ctx->plan.connections[e->connection].slots;++s)
+        if(!ctco_reserve(&ctx->routes[e->connection].slots[s],(size_t)e->part_elements*ctco_itemsize(e->wire)))
+            ctco_fatal(ctx,"%s: cannot allocate send buffers",name);
+}
+int cotocoa_define_grid(cotocoa_context *ctx,const char *name,const cotocoa_grid *grid,cotocoa_error *error)
+{
+    port *q=NULL;
+    if(!grid || grid->ndim<1 || grid->ndim>3 || (grid->dtype!=COTOCOA_FLOAT64 && grid->dtype!=COTOCOA_FLOAT32 && grid->dtype!=COTOCOA_INT32))
+        return ctco_fail(error,COTOCOA_INVALID,"define %s: needs one to three axes and float64, float32 or int32",name ? name : "");
+    int used=add_port(ctx,name,COTOCOA_GRID,&q,error); if(used<=0) return used;
+    cotocoa_grid *g=&q->grid; *g=*grid;
+    static const char *const defaults[]={"x","y","z"};
+    double part=1,sum,whole=1; int bad=0,any;
+    for(int d=0;d<3;++d) {
+        if(d>=g->ndim) { g->shape[d]=g->count[d]=1; g->offset[d]=0; g->axes[d][0]='\0'; continue; }
+        if(!g->axes[d][0]) strcpy(g->axes[d],defaults[d]);
+        g->axes[d][63]='\0';
+        bad|=g->shape[d]<1 || g->count[d]<0 || g->offset[d]<0 || g->offset[d]>g->shape[d]-g->count[d];
+        part*=(double)g->count[d]; whole*=(double)g->shape[d];
+    }
+    MPI_Allreduce(&bad,&any,1,MPI_INT,MPI_MAX,ctx->agree_comm);
+    if(any) return ctco_fail(error,COTOCOA_INVALID,"define %s: %s",name,bad ? "the owned part does not lie in the grid" : "another rank gave a part outside the grid");
+    MPI_Allreduce(&part,&sum,1,MPI_DOUBLE,MPI_SUM,ctx->agree_comm);
+    if(sum!=whole) return ctco_fail(error,COTOCOA_INVALID,"define %s: the parts of the ranks hold %.0f points, the grid %.0f; give owned points only, without ghost cells",name,sum,whole);
+    struct ctco_exports *x=ctx->exports; int number=x->port_count-1;
+    for(int i=0;i<x->count;++i) {
+        export *e=&x->list[i]; ctco_connection *c=connection_of(ctx,e); int rc=COTOCOA_OK;
+        if(e->port==number) {
+            char out_axes[3][64]={{0}};
+            rc=choose_grid(ctx,e,g,out_axes,error);
+            if(!rc) allocate_parts(ctx,e,c->name,error,&rc);
+            /* The same on every rank, except for a lack of memory. */
+            MPI_Allreduce(&rc,&any,1,MPI_INT,MPI_MIN,ctx->agree_comm);
+            if(any) return rc ? rc : ctco_fail(error,any,"define %s: another rank failed",name);
+            build_definition(ctx,e,q,out_axes);
+        }
+        if(e->trigger_port==number) {
+            if((rc=choose(c->name,g,c->extract.trigger_ranges,c->extract.trigger_range_count,&e->watched,error))) return rc;
+            intersect(g,&e->watched,&e->watched_mine);
+            e->watched_count=(double)e->watched.count[0]*(double)e->watched.count[1]*(double)e->watched.count[2];
+        }
+    }
+    return COTOCOA_OK;
+}
+int cotocoa_define_rows(cotocoa_context *ctx,const char *name,int columns,const char *const *names,int id_column,const char *time_unit,cotocoa_error *error)
+{
+    port *q=NULL;
+    if(columns<1 || columns>COTOCOA_MAX_COLUMNS || !names || id_column>=columns)
+        return ctco_fail(error,COTOCOA_INVALID,"define %s: needs 1 to %d columns",name ? name : "",COTOCOA_MAX_COLUMNS);
+    int used=add_port(ctx,name,COTOCOA_ROWS,&q,error); if(used<=0) return used;
+    q->column_count=columns; q->id_column=id_column<0 ? -1 : id_column;
+    if(time_unit) snprintf(q->time_unit,64,"%s",time_unit);
+    char listed[1024]="";
+    for(int i=0;i<columns;++i) {
+        snprintf(q->columns[i],64,"%s",names[i]);
+        size_t n=strlen(listed); snprintf(listed+n,sizeof(listed)-n,"%s%s",i ? ", " : "",names[i]);
+    }
+    struct ctco_exports *x=ctx->exports; int number=x->port_count-1;
+    for(int i=0;i<x->count;++i) {
+        export *e=&x->list[i]; ctco_connection *c=connection_of(ctx,e); ctco_extract *t=&c->extract;
+        if(e->trigger_port==number) return ctco_fail(error,COTOCOA_INVALID,"connection %s: a trigger watches a grid, not the rows of %s",c->name,name);
+        if(e->port!=number) continue;
+        if(t->reduce || t->point_count) return ctco_fail(error,COTOCOA_INVALID,"connection %s: %s has rows; reduce and points are for grids",c->name,name);
+        e->contributes=1; e->dtype=e->wire=t->dtype ? t->dtype : COTOCOA_FLOAT64;
+        e->column_count=t->column_count ? t->column_count : columns;
+        for(int k=0;k<e->column_count;++k) {
+            int j=t->column_count ? 0 : k;
+            while(t->column_count && j<columns && strcmp(t->columns[k],q->columns[j])) ++j;
+            if(j==columns) return ctco_fail(error,COTOCOA_INVALID,"connection %s: %s has no column '%s'; it has %s",c->name,name,t->columns[k],listed);
+            e->columns[k]=j;
+        }
+        for(int k=0;k<t->range_count;++k) {
+            int j=0; while(j<columns && strcmp(t->ranges[k].name,q->columns[j])) ++j;
+            if(j==columns) return ctco_fail(error,COTOCOA_INVALID,"connection %s: %s has no column '%s'; it has %s",c->name,name,t->ranges[k].name,listed);
+            if(t->ranges[k].stride!=1 || t->ranges[k].high<t->ranges[k].low) return ctco_fail(error,COTOCOA_INVALID,"connection %s: the range of column %s needs [low, high]",c->name,q->columns[j]);
+            e->range_column[k]=j;
+        }
+        char out_axes[3][64]={"row","column",""};
+        e->out_ndim=2; e->out_shape[1]=e->column_count; e->out_shape[2]=1;
+        build_definition(ctx,e,q,out_axes);
+    }
+    return COTOCOA_OK;
+}
+/* Before the first step: every extraction must have found its port. */
+static int check_ports(cotocoa_context *ctx,struct ctco_exports *x,cotocoa_error *error)
+{
+    if(x->checked) return COTOCOA_OK;
+    char known[384]="";
+    for(int i=0;i<x->port_count;++i) { size_t n=strlen(known); snprintf(known+n,sizeof(known)-n,"%s%s",i ? ", " : "",x->ports[i].name); }
+    for(int i=0;i<x->count;++i) {
+        export *e=&x->list[i]; ctco_connection *c=connection_of(ctx,e);
+        if(e->port<0 && c->extract.given) return ctco_fail(error,COTOCOA_INVALID,"connection %s: program %s does not provide '%s'; it provides %s",
+            c->name,ctx->plan.programs[ctx->program].name,c->source_port,known);
+        if(e->trigger_port<0 && c->extract.trigger) return ctco_fail(error,COTOCOA_INVALID,"connection %s: the trigger watches '%s', which program %s does not provide; it provides %s",
+            c->name,c->extract.trigger_port,ctx->plan.programs[ctx->program].name,known);
+    }
+    x->checked=1; return COTOCOA_OK;
+}
+
+/* ---- frames ----------------------------------------------------------------- */
+
+static int on_schedule(const ctco_extract *x,int64_t step)
+{ return step>=x->start && step<=x->stop && (step-x->start)%x->every==0; }
+
+static void send_frame(cotocoa_context *ctx,export *e,const port *q)
+{
+    ctco_route *r=&ctx->routes[e->connection]; ctco_slot *s=&r->slots[e->slot];
+    if(++r->sequence==1 && ctx->rank==0)
+        MPI_Isend(e->definition,e->definition_words,MPI_INT64_T,ctco_consumer_rank(ctx,e->connection),TAG_PAYLOAD+e->connection,ctx->data_comm,&e->definition_request);
+    if(e->contributes) {
+        int64_t n=q->form==COTOCOA_ROWS ? e->row_elements : e->part_elements;
+        MPI_Isend(s->buffer,(int)n,ctco_mpi_type(e->wire),ctco_consumer_rank(ctx,e->connection),TAG_PAYLOAD+e->connection,ctx->data_comm,&s->requests[0]);
+    }
+    if(ctx->rank!=0) return;
+    ctco_notice *n=&s->notice; memset(n,0,sizeof(*n));
+    n->form=q->form; n->dtype=e->dtype; n->ndim=e->out_ndim; n->elements=e->out_elements;
+    n->sequence=r->sequence; n->step=e->options.step; n->has_time=!!e->options.has_time; n->time=e->options.time;
+    for(int d=0;d<3;++d) n->shape[d]=n->global_shape[d]=e->out_shape[d];
+    ctco_send_notice(ctx,e->connection,s,ctco_consumer_rank(ctx,e->connection));
+}
+/* The value of the trigger is known: send the packed frame or forget it. */
+static void decide(cotocoa_context *ctx,export *e)
+{
+    ctco_extract *x=&connection_of(ctx,e)->extract; ctco_route *r=&ctx->routes[e->connection];
+    double value=x->trigger_reduce==CTCO_MEAN ? e->global/e->watched_count : e->global;
+    e->undecided=0; --ctx->exports->undecided;
+    if(x->trigger==CTCO_ABOVE ? value>x->threshold : value<x->threshold) send_frame(ctx,e,&ctx->exports->ports[e->port]);
+    else r->next_slot=e->slot;      /* the slot was not used */
+}
+static void finish_trigger(cotocoa_context *ctx,export *e)
+{
+    if(!e->undecided) return;
+    ctco_wait_request(&e->trigger_request,"trigger"); decide(ctx,e);
+}
+/* Called from wants and publish, so that a frame leaves soon after its trigger is known. */
+static void progress(cotocoa_context *ctx)
+{
+    struct ctco_exports *x=ctx->exports;
+    for(int i=0;i<x->count && x->undecided;++i) if(x->list[i].undecided) {
+        int done; MPI_Test(&x->list[i].trigger_request,&done,MPI_STATUS_IGNORE);
+        if(done) decide(ctx,&x->list[i]);
+    }
+}
+static void start_trigger(cotocoa_context *ctx,export *e)
+{
+    if(!e->packed || !e->evaluated) return;
+    int reduce=connection_of(ctx,e)->extract.trigger_reduce;
+    MPI_Iallreduce(&e->local,&e->global,1,MPI_DOUBLE,reduce==CTCO_MIN ? MPI_MIN : (reduce==CTCO_MAX ? MPI_MAX : MPI_SUM),ctx->agree_comm,&e->trigger_request);
+    e->undecided=1; ++ctx->exports->undecided;
+}
+/* Rank 0 knows whether the consumer has given back the next slot of a `latest`
+ * connection. It tells the others one step ahead, so that nobody has to wait. */
+static void start_decision(cotocoa_context *ctx,export *e,int64_t step)
+{
+    if(e->deciding) ctco_wait_request(&e->decision_request,"room for a frame");
+    if(ctx->rank==0) {
+        ctco_route *r=&ctx->routes[e->connection];
+        finish_trigger(ctx,e);
+        e->decision=ctco_slot_free(ctx,&r->slots[r->next_slot]);
+    }
+    MPI_Ibcast(&e->decision,1,MPI_INT,0,ctx->agree_comm,&e->decision_request);
+    e->deciding=1; e->decision_step=step;
+}
+static void look_ahead(cotocoa_context *ctx,export *e,int64_t step)
+{
+    ctco_connection *c=connection_of(ctx,e);
+    if(c->delivery==CTCO_LATEST && step<INT64_MAX && on_schedule(&c->extract,step+1)) start_decision(ctx,e,step+1);
+}
+/* Whether this connection takes a frame at this step; the same on every rank. */
+static int activate(cotocoa_context *ctx,export *e,int64_t step)
+{
+    if(e->have_step && e->step==step) return e->active;
+    ctco_connection *c=connection_of(ctx,e);
+    e->have_step=1; e->step=step; e->active=e->packed=e->evaluated=0;
+    if(!on_schedule(&c->extract,step)) { look_ahead(ctx,e,step); return 0; }
+    finish_trigger(ctx,e);
+    if(c->delivery==CTCO_LATEST) {
+        if(!e->deciding || e->decision_step!=step) start_decision(ctx,e,step);
+        ctco_wait_request(&e->decision_request,"room for a frame"); e->deciding=0;
+        if(!e->decision) { ++ctx->dropped; look_ahead(ctx,e,step); return 0; }
+    }
+    return e->active=1;
+}
+/* The slot for this frame. Rank 0 waits until the consumer has completed the frame
+ * that used it last, the others only until their own share of it has left. */
+static ctco_slot *frame_slot(cotocoa_context *ctx,export *e)
+{
+    ctx->current_connection=e->connection; ctx->current_step=e->step;
+    ctco_route *r=&ctx->routes[e->connection]; ctco_slot *s;
+    if(ctx->rank==0) { e->slot=ctco_next_slot(ctx,e->connection); s=&r->slots[e->slot]; }
+    else {
+        e->slot=r->next_slot; s=&r->slots[e->slot]; r->next_slot=(e->slot+1)%connection_of(ctx,e)->slots;
+        ctco_wait_request(&s->requests[0],"payload");
+    }
+    return s;
+}
+static void frame_done(cotocoa_context *ctx,export *e,const cotocoa_send_options *o)
+{
+    e->options=*o; e->packed=1;
+    if(connection_of(ctx,e)->extract.trigger) start_trigger(ctx,e);
+    else send_frame(ctx,e,&ctx->exports->ports[e->port]);
+    look_ahead(ctx,e,e->step);
+}
+static int ready(cotocoa_context *ctx,const char *name,int *number,cotocoa_error *error)
+{
+    if(!ctx || ctx->role!=CTCO_PRODUCER || !name) return ctco_fail(error,COTOCOA_STATE,"publish requires the Context of a sending program and a port");
+    struct ctco_exports *x=exports_of(ctx);
+    int rc=check_ports(ctx,x,error); if(rc) return rc;
+    if((*number=find_port(x,name))<0) return ctco_fail(error,COTOCOA_INVALID,"port %s is not defined",name);
+    return COTOCOA_OK;
+}
+int cotocoa_wants(cotocoa_context *ctx,const char *name,int64_t step,int *wanted,cotocoa_error *error)
+{
+    int number; if(!wanted) return ctco_fail(error,COTOCOA_INVALID,"wants requires an output");
+    *wanted=0;
+    int rc=ready(ctx,name,&number,error); if(rc) return rc;
+    struct ctco_exports *x=ctx->exports;
+    if(!x->ports[number].used) return COTOCOA_OK;
+    progress(ctx);
+    for(int i=0;i<x->count;++i)
+        if(x->list[i].port==number || x->list[i].trigger_port==number) *wanted|=activate(ctx,&x->list[i],step);
+    return COTOCOA_OK;
+}
+int cotocoa_needed(cotocoa_context *ctx,const char *name,int64_t offset[3],int64_t count[3],cotocoa_error *error)
+{
+    int number,rc=ready(ctx,name,&number,error); if(rc) return rc;
+    struct ctco_exports *x=ctx->exports; int64_t low[3]={INT64_MAX,INT64_MAX,INT64_MAX},high[3]={-1,-1,-1};
+    for(int i=0;i<x->count;++i) {
+        const export *e=&x->list[i];
+        if(!e->active) continue;
+        for(int d=0;d<3;++d) {
+            if(e->port==number && e->contributes) {
+                if(e->needed_low[d]<low[d]) low[d]=e->needed_low[d];
+                if(e->needed_high[d]>high[d]) high[d]=e->needed_high[d];
+            }
+            if(e->trigger_port==number && e->watched_mine.count[0]) {
+                int64_t a=e->watched.low[d]+e->watched_mine.first[d]*e->watched.stride[d],b=a+(e->watched_mine.count[d]-1)*e->watched.stride[d];
+                if(a<low[d]) low[d]=a;
+                if(b>high[d]) high[d]=b;
+            }
+        }
+    }
+    for(int d=0;d<3;++d) { offset[d]=high[0]<0 ? 0 : low[d]; count[d]=high[0]<0 ? 0 : high[d]-low[d]+1; }
+    return COTOCOA_OK;
+}
+
+/* ---- packing a grid ------------------------------------------------------------- */
+
+static double load(const char *p,int dtype)
+{
+    if(dtype==COTOCOA_FLOAT64) return *(const double *)p;
+    return dtype==COTOCOA_FLOAT32 ? (double)*(const float *)p : (double)*(const int32_t *)p;
+}
+/* n values from a strided line of the array to consecutive ones of the frame. */
+static void copy_line(char *to,int wire,const char *from,int dtype,int64_t stride,int64_t n)
+{
+    size_t unit=ctco_itemsize(dtype);
+    if(wire==dtype && stride==(int64_t)unit) memcpy(to,from,(size_t)n*unit);
+    else if(wire==dtype && unit==8) { int64_t *a=(int64_t *)to; for(int64_t i=0;i<n;++i) a[i]=*(const int64_t *)(from+i*stride); }
+    else if(wire==dtype) { int32_t *a=(int32_t *)to; for(int64_t i=0;i<n;++i) a[i]=*(const int32_t *)(from+i*stride); }
+    else if(wire==COTOCOA_FLOAT32) { float *a=(float *)to; for(int64_t i=0;i<n;++i) a[i]=(float)*(const double *)(from+i*stride); }
+    else { double *a=(double *)to; for(int64_t i=0;i<n;++i) a[i]=load(from+i*stride,dtype); }
+}
+/* A line of the array into one number (into==0) or into consecutive ones. */
+static void fold_line(double *to,int into,int op,const char *from,int dtype,int64_t stride,int64_t n)
+{
+    double line[BLOCK];
+    for(int64_t done=0;done<n;) {
+        int64_t m=n-done<BLOCK ? n-done : BLOCK;
+        copy_line((char *)line,COTOCOA_FLOAT64,from+done*stride,dtype,stride,m);
+        if(into) {
+            double *a=to+done;
+            if(op==CTCO_SUM) for(int64_t i=0;i<m;++i) a[i]+=line[i];
+            else if(op==CTCO_MIN) for(int64_t i=0;i<m;++i) a[i]=line[i]<a[i] ? line[i] : a[i];
+            else for(int64_t i=0;i<m;++i) a[i]=line[i]>a[i] ? line[i] : a[i];
+        } else {
+            double v=*to;
+            if(op==CTCO_SUM) for(int64_t i=0;i<m;++i) v+=line[i];
+            else if(op==CTCO_MIN) for(int64_t i=0;i<m;++i) v=line[i]<v ? line[i] : v;
+            else for(int64_t i=0;i<m;++i) v=line[i]>v ? line[i] : v;
+            *to=v;
+        }
+        done+=m;
+    }
+}
+static double neutral(int op) { return op==CTCO_SUM ? 0 : (op==CTCO_MIN ? INFINITY : -INFINITY); }
+
+/* Address of grid point `node` in the published array. */
+static const char *at(const cotocoa_array_view *a,const int64_t *origin,const int64_t *node)
+{
+    const char *p=a->data;
+    for(int d=0;d<a->ndim;++d) p+=(node[d]-origin[d])*a->strides[d];
+    return p;
+}
+static void walk(const selection *s,const share *m,const int *reduced,int op,int wire,const cotocoa_array_view *a,const int64_t *origin,char *to)
+{
+    /* The innermost loop runs over the first axis with more than one point. */
+    int64_t first[3],n[3]={1,1,1},from[3]={0,0,0},into[3]={0,0,0},stride=1; int used=0;
+    for(int d=0;d<3;++d) {
+        first[d]=s->low[d]+m->first[d]*s->stride[d];
+        int keep=!s->fixed[d] && !(reduced && reduced[d]) && d<a->ndim;
+        if(m->count[d]>1) { n[used]=m->count[d]; from[used]=a->strides[d]*s->stride[d]; into[used++]=keep ? stride : 0; }
+        if(keep) stride*=m->count[d];
+    }
+    const char *base=at(a,origin,first); size_t unit=ctco_itemsize(wire);
+    for(int64_t k=0;k<n[2];++k) for(int64_t j=0;j<n[1];++j) {
+        const char *line=base+j*from[1]+k*from[2]; char *out=to+(size_t)(j*into[1]+k*into[2])*unit;
+        if(op) fold_line((double *)out,into[0]!=0,op,line,a->dtype,from[0],n[0]);
+        else copy_line(out,wire,line,a->dtype,from[0],n[0]);
+    }
+}
+static void pack(export *e,const cotocoa_array_view *a,const int64_t *origin,char *to)
+{
+    double *values=(double *)to;
+    if(e->combine) for(int64_t i=0;i<e->part_elements;++i) values[i]=neutral(e->combine);
+    if(e->terms) for(int64_t i=0;i<e->term_count;++i) {
+        const term *t=&e->terms[i]; values[t->point-e->part_offset[0]]+=t->weight*load(at(a,origin,t->node),a->dtype);
+    } else walk(&e->chosen,&e->mine,e->reduced,e->combine,e->wire,a,origin,to);
+}
+static int covers(const cotocoa_array_view *a,const int64_t *origin,int axes,const int64_t *low,const int64_t *high)
+{
+    for(int d=0;d<axes;++d) if(low[d]<origin[d] || high[d]>=origin[d]+a->shape[d]) return 0;
+    return 1;
+}
+int cotocoa_publish(cotocoa_context *ctx,const char *name,const cotocoa_array_view *a,const cotocoa_send_options *o,cotocoa_error *error)
+{
+    int number,rc=ready(ctx,name,&number,error); if(rc) return rc;
+    struct ctco_exports *x=ctx->exports; port *q=&x->ports[number];
+    if(!q->used) return COTOCOA_OK;
+    if(q->form!=COTOCOA_GRID || !o) return ctco_fail(error,COTOCOA_INVALID,"publish %s: needs a grid port and a step",name);
+    progress(ctx);
+    int checked=0;
+    for(int i=0;i<x->count;++i) {
+        export *e=&x->list[i];
+        int data=e->port==number,watched=e->trigger_port==number;
+        if((!data && !watched) || !activate(ctx,e,o->step)) continue;
+        if((data && e->packed) || (watched && e->evaluated)) return ctco_fail(error,COTOCOA_STATE,"publish %s: step %lld was published before",name,(long long)o->step);
+        if(!checked && ((data && e->contributes) || (watched && e->watched_mine.count[0]))) {
+            if((rc=ctco_check_view(name,a,0,error))) return rc;
+            if(a->dtype!=q->grid.dtype || a->ndim!=q->grid.ndim) return ctco_fail(error,COTOCOA_INVALID,"publish %s: the array differs in type or dimensions from its definition",name);
+            if(o->has_time && !isfinite(o->time)) return ctco_fail(error,COTOCOA_INVALID,"publish %s: non-finite time",name);
+            checked=1;
+        }
+        if(watched) {
+            e->local=neutral(connection_of(ctx,e)->extract.trigger_reduce==CTCO_MEAN ? CTCO_SUM : connection_of(ctx,e)->extract.trigger_reduce);
+            if(e->watched_mine.count[0]) {
+                int64_t low[3],high[3]; static const int all[3]={1,1,1};
+                int op=connection_of(ctx,e)->extract.trigger_reduce; if(op==CTCO_MEAN) op=CTCO_SUM;
+                for(int d=0;d<3;++d) { low[d]=e->watched.low[d]+e->watched_mine.first[d]*e->watched.stride[d]; high[d]=low[d]+(e->watched_mine.count[d]-1)*e->watched.stride[d]; }
+                if(!covers(a,o->offset,a->ndim,low,high)) return ctco_fail(error,COTOCOA_INVALID,"publish %s: the array does not cover the part of the grid this rank owns",name);
+                walk(&e->watched,&e->watched_mine,all,op,COTOCOA_FLOAT64,a,o->offset,(char *)&e->local);
+            }
+            e->evaluated=1;
+        }
+        if(data) {
+            if(e->contributes && !covers(a,o->offset,a->ndim,e->needed_low,e->needed_high))
+                return ctco_fail(error,COTOCOA_INVALID,"publish %s: the array does not cover the part of the grid this rank owns",name);
+            ctco_slot *s=frame_slot(ctx,e);
+            if(e->contributes) pack(e,a,o->offset,s->buffer);
+            frame_done(ctx,e,o);
+        } else start_trigger(ctx,e);
+    }
+    return COTOCOA_OK;
+}
+
+/* ---- rows --------------------------------------------------------------------- */
+
+int cotocoa_rows_begin(cotocoa_context *ctx,const char *name,int64_t step,const cotocoa_column *columns,int filters,const cotocoa_row_filter *filter,int lanes,cotocoa_error *error)
+{
+    int number,rc=ready(ctx,name,&number,error); if(rc) return rc;
+    struct ctco_exports *x=ctx->exports; port *q=&x->ports[number];
+    if(q->form!=COTOCOA_ROWS || filters<0 || filters>COTOCOA_MAX_COLUMNS || lanes<1) return ctco_fail(error,COTOCOA_INVALID,"rows_begin %s: needs a port of rows and at least one lane",name);
+    if(!q->used) return COTOCOA_OK;
+    progress(ctx);
+    memcpy(q->now,columns,(size_t)q->column_count*sizeof(*columns));
+    if(filters) memcpy(q->filters,filter,(size_t)filters*sizeof(*filter));
+    q->filter_count=filters; q->lane_count=lanes;
+    for(int i=0;i<x->count;++i) {
+        export *e=&x->list[i];
+        if(e->port!=number || !activate(ctx,e,step)) continue;
+        if(e->lane_count<lanes) {
+            lane *grown=realloc(e->lanes,(size_t)lanes*sizeof(lane));
+            if(!grown) return ctco_fail(error,COTOCOA_MEMORY,"rows_begin %s: cannot allocate lanes",name);
+            memset(grown+e->lane_count,0,(size_t)(lanes-e->lane_count)*sizeof(lane)); e->lanes=grown; e->lane_count=lanes;
+        }
+        for(int l=0;l<e->lane_count;++l) e->lanes[l].used=0;
+    }
+    return COTOCOA_OK;
+}
+#define GATHER(type) for(int i=0;i<n;++i) out[i]=(double)*(const type *)(base+(int64_t)index[i]*c->stride)*c->scale
+static void gather(const cotocoa_column *c,int64_t first,const int *index,int n,double *out)
+{
+    const char *base=(const char *)c->data+first*c->stride;
+    if(c->dtype==COTOCOA_FLOAT64) GATHER(double);
+    else if(c->dtype==COTOCOA_FLOAT32) GATHER(float);
+    else if(c->dtype==COTOCOA_INT64) GATHER(int64_t);
+    else GATHER(int32_t);
+}
+static int keep_within(const cotocoa_column *c,double low,double high,int64_t first,int *index,int n)
+{
+    double v[BLOCK]; int kept=0;
+    gather(c,first,index,n,v);
+    for(int i=0;i<n;++i) { index[kept]=index[i]; kept+=v[i]>=low && v[i]<=high; }
+    return kept;
+}
+int cotocoa_rows_scan(cotocoa_context *ctx,const char *name,int number,int64_t first,int64_t count,cotocoa_error *error)
+{
+    if(!ctx || !ctx->exports) return ctco_fail(error,COTOCOA_STATE,"rows_scan requires rows_begin");
+    struct ctco_exports *x=ctx->exports; int at=find_port(x,name);
+    if(at<0 || first<0 || count<0) return ctco_fail(error,COTOCOA_INVALID,"rows_scan %s: unknown port or invalid rows",name);
+    port *q=&x->ports[at];
+    if(number<0 || (q->used && number>=q->lane_count)) return ctco_fail(error,COTOCOA_INVALID,"rows_scan %s: lane %d does not exist",name,number);
+    for(int k=0;k<x->count;++k) {
+        export *e=&x->list[k]; if(e->port!=at || !e->active) continue;
+        const ctco_extract *t=&connection_of(ctx,e)->extract; lane *l=&e->lanes[number];
+        for(int64_t start=first;start<first+count;start+=BLOCK) {
+            int index[BLOCK],n=(int)(first+count-start<BLOCK ? first+count-start : BLOCK);
+            for(int i=0;i<n;++i) index[i]=i;
+            /* Sampling first: it usually leaves the least to read. */
+            if(t->sample>1) {
+                int kept=0;
+                if(q->id_column<0) { for(int i=0;i<n;++i) if((start+i)%t->sample==0) index[kept++]=i; }
+                else {
+                    cotocoa_column id=q->now[q->id_column]; double v[BLOCK]; id.scale=1;
+                    gather(&id,start,index,n,v);
+                    for(int i=0;i<n;++i) { index[kept]=i; kept+=(int64_t)v[i]%t->sample==0; }
+                }
+                n=kept;
+            }
+            for(int f=0;f<q->filter_count && n;++f) n=keep_within(&q->filters[f].column,q->filters[f].low,q->filters[f].high,start,index,n);
+            for(int r=0;r<t->range_count && n;++r) n=keep_within(&q->now[e->range_column[r]],t->ranges[r].low,t->ranges[r].high,start,index,n);
+            if(!n) continue;
+            size_t width=(size_t)e->column_count,unit=ctco_itemsize(e->wire);
+            if(l->used+(size_t)n>l->capacity) {
+                size_t capacity=l->capacity+l->capacity/2+BLOCK; if(capacity<l->used+(size_t)n) capacity=l->used+(size_t)n;
+                void *grown=realloc(l->values,capacity*width*unit);
+                if(!grown) return ctco_fail(error,COTOCOA_MEMORY,"rows_scan %s: cannot allocate %zu rows",name,capacity);
+                l->values=grown; l->capacity=capacity;
+            }
+            for(size_t j=0;j<width;++j) {
+                double v[BLOCK]; gather(&q->now[e->columns[j]],start,index,n,v);
+                if(e->wire==COTOCOA_FLOAT64) { double *out=l->values+l->used*width+j; for(int i=0;i<n;++i) out[(size_t)i*width]=v[i]; }
+                else { float *out=(float *)l->values+l->used*width+j; for(int i=0;i<n;++i) out[(size_t)i*width]=(float)v[i]; }
+            }
+            l->used+=(size_t)n;
+        }
+    }
+    return COTOCOA_OK;
+}
+int cotocoa_publish_rows(cotocoa_context *ctx,const char *name,const cotocoa_send_options *o,cotocoa_error *error)
+{
+    int number,rc=ready(ctx,name,&number,error); if(rc) return rc;
+    struct ctco_exports *x=ctx->exports;
+    if(!x->ports[number].used) return COTOCOA_OK;
+    if(x->ports[number].form!=COTOCOA_ROWS || !o) return ctco_fail(error,COTOCOA_INVALID,"publish_rows %s: needs a port of rows and a step",name);
+    for(int i=0;i<x->count;++i) {
+        export *e=&x->list[i];
+        if(e->port!=number || !activate(ctx,e,o->step)) continue;
+        if(e->packed) return ctco_fail(error,COTOCOA_STATE,"publish_rows %s: step %lld was published before",name,(long long)o->step);
+        ctco_slot *s=frame_slot(ctx,e);
+        size_t rows=0,row=(size_t)e->column_count*ctco_itemsize(e->wire);
+        for(int l=0;l<e->lane_count;++l) rows+=e->lanes[l].used;
+        if(rows>(size_t)INT_MAX/(size_t)e->column_count) return ctco_fail(error,COTOCOA_INVALID,"publish_rows %s: %zu rows on one rank are too many",name,rows);
+        if(!ctco_reserve(s,rows*row)) return ctco_fail(error,COTOCOA_MEMORY,"publish_rows %s: cannot allocate %zu rows",name,rows);
+        char *to=s->buffer;
+        for(int l=0;l<e->lane_count;++l) if(e->lanes[l].used) { memcpy(to,e->lanes[l].values,e->lanes[l].used*row); to+=e->lanes[l].used*row; e->lanes[l].used=0; }
+        e->row_elements=(int64_t)rows*e->column_count;
+        frame_done(ctx,e,o);
+    }
+    return COTOCOA_OK;
+}
+
+void ctco_exports_finish(cotocoa_context *ctx)
+{
+    struct ctco_exports *x=ctx->exports; if(!x) return;
+    for(int i=0;i<x->count;++i) {
+        export *e=&x->list[i]; ctco_route *r=&ctx->routes[e->connection];
+        finish_trigger(ctx,e);
+        if(e->deciding) ctco_wait_request(&e->decision_request,"room for a frame");
+        ctco_wait_request(&e->definition_request,"definition");
+        if(ctx->rank!=0) for(int s=0;s<ctx->plan.connections[e->connection].slots;++s) ctco_wait_request(&r->slots[s].requests[0],"payload");
+    }
+}
+void ctco_exports_free(cotocoa_context *ctx)
+{
+    struct ctco_exports *x=ctx->exports; if(!x) return;
+    for(int i=0;i<x->count;++i) {
+        export *e=&x->list[i];
+        for(int l=0;l<e->lane_count;++l) free(e->lanes[l].values);
+        free(e->lanes); free(e->terms); free(e->definition);
+    }
+    free(x->list); free(x->ports); free(x); ctx->exports=NULL;
+}
+
+/* ---- consumer ---------------------------------------------------------------- */
+
+struct ctco_origin {
+    int references;
+    int64_t *words;
+    MPI_Datatype *types;    /* where the share of each rank goes in the frame */
+    MPI_Request *requests;
+    double *shares;         /* of a combined frame, one after the other */
+};
+void ctco_origin_release(ctco_origin *o)
+{
+    if(!o || --o->references) return;
+    free(o->words); free(o->shares); free(o->requests); free(o->types); free(o);
+}
+static ctco_origin *receive_definition(cotocoa_context *ctx,int connection)
+{
+    ctco_origin *o=calloc(1,sizeof(*o)); int words=0; MPI_Message pending; double started=MPI_Wtime();
+    if(!o) ctco_fatal(ctx,"cannot allocate a definition");
+    int source=ctx->plan.programs[ctx->plan.connections[connection].producer].first;
+    if(ctx->rank==0) {
+        MPI_Status status;
+        for(int there=0;;) {
+            MPI_Improbe(source,TAG_PAYLOAD+connection,ctx->data_comm,&there,&pending,&status);
+            if(there) break;
+            ctco_guard("definition",started);
+        }
+        MPI_Get_count(&status,MPI_INT64_T,&words);
+    }
+    if(ctx->ranks>1) MPI_Bcast(&words,1,MPI_INT,0,ctx->comm);
+    if(!(o->words=malloc((size_t)words*sizeof(int64_t)))) ctco_fatal(ctx,"cannot allocate a definition");
+    if(ctx->rank==0) MPI_Mrecv(o->words,words,MPI_INT64_T,&pending,MPI_STATUS_IGNORE);
+    if(ctx->ranks>1) MPI_Bcast(o->words,words,MPI_INT64_T,0,ctx->comm);
+    o->references=1;
+    int parts=(int)o->words[D_PARTS]; const int64_t *w=o->words;
+    if(ctx->rank==0 && w[D_FORM]==COTOCOA_GRID) {
+        int64_t total=0;
+        o->requests=malloc((size_t)(parts ? parts : 1)*sizeof(MPI_Request));
+        for(int p=0;p<parts;++p) { const int64_t *n=&w[D_HEAD+p*PART_WORDS+4]; total+=n[0]*n[1]*n[2]; }
+        if(w[D_COMBINE]) o->shares=malloc((size_t)(total ? total : 1)*sizeof(double));
+        else {
+            o->types=malloc((size_t)(parts ? parts : 1)*sizeof(MPI_Datatype));
+            for(int p=0;o->types && p<parts;++p) {
+                const int64_t *q=&w[D_HEAD+p*PART_WORDS]; int whole[3],part[3],offset[3];
+                for(int d=0;d<3;++d) { whole[d]=(int)w[D_SHAPE+d]; part[d]=(int)q[4+d]; offset[d]=(int)q[1+d]; }
+                MPI_Type_create_subarray(3,whole,part,offset,MPI_ORDER_FORTRAN,ctco_mpi_type((int)w[D_WIRE]),&o->types[p]);
+                MPI_Type_commit(&o->types[p]);
+            }
+        }
+        if(!o->requests || (!o->shares && !o->types)) ctco_fatal(ctx,"cannot allocate the parts of a frame");
+    }
+    return o;
+}
+static void wait_parts(cotocoa_context *ctx,MPI_Request *requests,int n)
+{
+    double started=MPI_Wtime(); int done=0;
+    for(;;) {
+        MPI_Testall(n,requests,&done,MPI_STATUSES_IGNORE);
+        if(done) return;
+        ctco_guard("parts of a frame",started);
+    }
+    (void)ctx;
+}
+static void store(void *to,int dtype,const double *from,int64_t n)
+{
+    if(dtype==COTOCOA_FLOAT64) memcpy(to,from,(size_t)n*8);
+    else if(dtype==COTOCOA_FLOAT32) for(int64_t i=0;i<n;++i) ((float *)to)[i]=(float)from[i];
+    else for(int64_t i=0;i<n;++i) ((int32_t *)to)[i]=(int32_t)lround(from[i]);
+}
+static void receive_grid(cotocoa_context *ctx,int connection,ctco_origin *o,void *data,int64_t elements)
+{
+    const int64_t *w=o->words; int parts=(int)w[D_PARTS],first=ctx->plan.programs[ctx->plan.connections[connection].producer].first;
+    double *share=o->shares;
+    for(int p=0;p<parts;++p) {
+        const int64_t *q=&w[D_HEAD+p*PART_WORDS]; int from=first+(int)q[0]; int64_t n=q[4]*q[5]*q[6];
+        if(o->types) MPI_Irecv(data,1,o->types[p],from,TAG_PAYLOAD+connection,ctx->data_comm,&o->requests[p]);
+        else { MPI_Irecv(share,(int)n,MPI_DOUBLE,from,TAG_PAYLOAD+connection,ctx->data_comm,&o->requests[p]); share+=n; }
+    }
+    wait_parts(ctx,o->requests,parts);
+    if(o->types) return;
+    int op=(int)w[D_COMBINE]; double *sum=malloc((size_t)elements*sizeof(double));
+    if(!sum) ctco_fatal(ctx,"cannot allocate a frame");
+    for(int64_t i=0;i<elements;++i) sum[i]=neutral(op);
+    share=o->shares;    /* in the order of the ranks, so that a sum does not depend on their timing */
+    for(int p=0;p<parts;++p) {
+        const int64_t *q=&w[D_HEAD+p*PART_WORDS];
+        for(int64_t k=0;k<q[6];++k) for(int64_t j=0;j<q[5];++j) {
+            fold_line(sum+((k+q[3])*w[D_SHAPE+1]+j+q[2])*w[D_SHAPE]+q[1],1,op,(const char *)share,COTOCOA_FLOAT64,8,q[4]); share+=q[4];
+        }
+    }
+    if(w[D_REDUCE]==CTCO_MEAN) for(int64_t i=0;i<elements;++i) sum[i]/=(double)w[D_REDUCED_POINTS];
+    store(data,(int)w[D_DTYPE],sum,elements); free(sum);
+}
+/* Rows arrive one after the other from each rank; the frame holds them by column. */
+static void receive_rows(cotocoa_context *ctx,int connection,ctco_origin *o,cotocoa_message *message)
+{
+    const int64_t *w=o->words; int wire=(int)w[D_WIRE]; int64_t width=w[D_COLUMN_COUNT],rows=0; size_t unit=ctco_itemsize(wire);
+    ctco_program *a=&ctx->plan.programs[ctx->plan.connections[connection].producer];
+    if(ctx->rank==0) {
+        int *counts=malloc((size_t)a->ranks*sizeof(int)); MPI_Message *pending=malloc((size_t)a->ranks*sizeof(MPI_Message));
+        if(!counts || !pending) ctco_fatal(ctx,"cannot allocate a frame of rows");
+        double started=MPI_Wtime(); int64_t largest=0;
+        for(int r=0;r<a->ranks;++r) {
+            MPI_Status status; int there=0;
+            for(;;) {
+                MPI_Improbe(a->first+r,TAG_PAYLOAD+connection,ctx->data_comm,&there,&pending[r],&status);
+                if(there) break;
+                ctco_guard("rows",started);
+            }
+            MPI_Get_count(&status,ctco_mpi_type(wire),&counts[r]); rows+=counts[r]/width; if(counts[r]>largest) largest=counts[r];
+        }
+        if(rows>INT_MAX/width) ctco_fatal(ctx,"%s: a frame has %lld rows, too many; use sample or a selection",message->metadata.name,(long long)rows);
+        message->data=malloc((size_t)(rows ? rows*width : 1)*unit);
+        char *part=malloc((size_t)(largest ? largest : 1)*unit);
+        if(!message->data || !part) ctco_fatal(ctx,"cannot allocate %lld rows",(long long)rows);
+        int64_t at=0;
+        for(int r=0;r<a->ranks;++r) {
+            MPI_Mrecv(part,counts[r],ctco_mpi_type(wire),&pending[r],MPI_STATUS_IGNORE);
+            int64_t n=counts[r]/width;
+            for(int64_t j=0;j<width;++j) {
+                if(wire==COTOCOA_FLOAT64) { double *to=(double *)message->data+j*rows+at; for(int64_t i=0;i<n;++i) to[i]=((double *)part)[i*width+j]; }
+                else { float *to=(float *)message->data+j*rows+at; for(int64_t i=0;i<n;++i) to[i]=((float *)part)[i*width+j]; }
+            }
+            at+=n;
+        }
+        free(part); free(pending); free(counts);
+    }
+    if(ctx->ranks>1) {
+        MPI_Bcast(&rows,1,MPI_INT64_T,0,ctx->comm);
+        if(!message->data && !(message->data=malloc((size_t)(rows ? rows*width : 1)*unit))) ctco_fatal(ctx,"cannot allocate %lld rows",(long long)rows);
+        MPI_Bcast(message->data,(int)(rows*width),ctco_mpi_type(wire),0,ctx->comm);
+    }
+    message->metadata.shape[0]=message->metadata.global_shape[0]=rows;
+}
+void ctco_receive_frame(cotocoa_context *ctx,const ctco_notice *n,cotocoa_message *message)
+{
+    ctco_route *r=&ctx->routes[n->connection]; ctco_connection *c=&ctx->plan.connections[n->connection];
+    if(!r->origin) r->origin=receive_definition(ctx,n->connection);
+    const int64_t *w=r->origin->words; cotocoa_metadata *m=&message->metadata;
+    message->origin=r->origin; ++r->origin->references;
+    m->source_rank=-1; m->column_count=(int)w[D_COLUMN_COUNT]; m->grid_ndim=(int)w[D_GRID_NDIM];
+    for(int d=0;d<3;++d) {
+        m->shape[d]=m->global_shape[d]=w[D_SHAPE+d]; m->offset[d]=0; m->grid_shape[d]=w[D_GRID_SHAPE+d];
+        memcpy(m->axes[d],&w[D_AXES+8*d],64); memcpy(m->grid_axes[d],&w[D_GRID_AXES+8*d],64);
+    }
+    if(!c->units[0]) memcpy(m->units,((const char *)&w[D_UNITS])[0] ? (const char *)&w[D_UNITS] : "1\0",((const char *)&w[D_UNITS])[0] ? 64 : 2);
+    if(!c->time_unit[0]) memcpy(m->time_unit,((const char *)&w[D_TIME_UNIT])[0] ? (const char *)&w[D_TIME_UNIT] : "1\0",((const char *)&w[D_TIME_UNIT])[0] ? 64 : 2);
+    if(n->form==COTOCOA_ROWS) { receive_rows(ctx,n->connection,r->origin,message); return; }
+    if(!(message->data=malloc((size_t)n->elements*ctco_itemsize(m->dtype)))) ctco_fatal(ctx,"cannot allocate a frame of %s",c->name);
+    if(ctx->rank==0) receive_grid(ctx,n->connection,r->origin,message->data,n->elements);
+    if(ctx->ranks>1) MPI_Bcast(message->data,(int)n->elements,ctco_mpi_type(m->dtype),0,ctx->comm);
+}
+int cotocoa_message_positions(const cotocoa_message *m,int axis,int64_t capacity,double *values,int64_t *count,cotocoa_error *error)
+{
+    if(!m || !count) return ctco_fail(error,COTOCOA_INVALID,"positions requires a message and an output");
+    *count=0;
+    if(!m->origin || m->metadata.form!=COTOCOA_GRID) return COTOCOA_OK;
+    const int64_t *w=m->origin->words;
+    if(axis<0 || axis>=w[D_GRID_NDIM]) return ctco_fail(error,COTOCOA_INVALID,"positions: the grid has %d axes",(int)w[D_GRID_NDIM]);
+    const double *points=(const double *)(w+D_HEAD+w[D_PARTS]*PART_WORDS);
+    if(w[D_POINTS]) *count=w[D_POINTS]; else if(!w[D_REDUCED+axis]) *count=w[D_COUNT+axis];
+    if(values && *count>capacity) return ctco_fail(error,COTOCOA_INVALID,"positions: room for %lld values, needed %lld",(long long)capacity,(long long)*count);
+    for(int64_t i=0;values && i<*count;++i) values[i]=w[D_POINTS] ? points[3*i+axis] : (double)(w[D_LOW+axis]+i*w[D_STRIDE+axis]);
+    return COTOCOA_OK;
+}
+const char *cotocoa_message_column(const cotocoa_message *m,int column)
+{
+    if(!m || !m->origin || column<0 || column>=m->metadata.column_count) return NULL;
+    const int64_t *w=m->origin->words;
+    return (const char *)(w+D_HEAD+w[D_PARTS]*PART_WORDS+3*w[D_POINTS]+8*column);
+}

@@ -10,8 +10,8 @@ assemble = bool(os.environ.get("COTOCOA_TEST_ASSEMBLE"))
 shape = (3, 5, 7)[:ndim]
 grid = np.indices(shape)
 indices = sum(grid[d]*[100, 10, 1][d] for d in range(ndim))
-name, config = sys.argv[1:]
-with Context(name, config=config) as ctx:
+name = sys.argv[1]
+with Context(name) as ctx:
     if name == "producer":
         rank = ctx.comm.Get_rank()
         storage = np.zeros((6, *shape[1:]), dtype=dtype)

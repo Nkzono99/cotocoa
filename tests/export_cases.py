@@ -1,0 +1,109 @@
+"""What tests/export.* publish, and what each connection must deliver, computed with NumPy.
+
+Five ranks own a 9 x 7 x 5 grid in unequal parts; the last one owns nothing.
+"""
+import numpy as np
+
+SHAPE = (9, 7, 5)
+RANKS = 5
+STEPS = 14
+PARTS = [((0, 0, 0), (4, 3, 5)), ((4, 0, 0), (5, 3, 5)), ((0, 3, 0), (4, 4, 5)), ((4, 3, 0), (5, 4, 5)), ((0, 0, 0), (0, 0, 0))]
+COLUMNS = ('x', 'vz', 'id')
+
+
+def field(port, i, j, k, step):
+    if port == 'phi':
+        return 1000.0*step+100*i+10*j+k+0.25*((i*j*k) % 3)
+    if port == 'rho':
+        return step % 4+0.001*(i+j+k)
+    if port == 'flags':
+        return (i*j+k+step).astype(np.int32)
+    return (i-0.5*j+step).astype(np.float32)  # surface: without the third axis
+
+
+def whole(port, step):
+    return field(port, *np.indices(SHAPE), step) if port != 'surface' else field(port, *np.indices(SHAPE[:2]), 0, step)
+
+
+def particles(rank, step):
+    """The rows of a rank: x, vz, id, species. Only species 1 is published."""
+    n = np.arange(500*rank+7*step, dtype=np.int64)
+    id = 100000*rank+n
+    return ((id*37) % 901)/100.0, ((id*53) % 201-100)/10.0, id, (n % 3).astype(np.int32)
+
+
+def rows(step):
+    parts = [particles(r, step) for r in range(RANKS)]
+    x, vz, id, species = (np.concatenate(p) for p in zip(*parts))
+    return np.stack([x, vz, id.astype(float)], axis=1)[species == 1]
+
+
+def interpolate(array, points):
+    result = []
+    for p in points:
+        base = [min(int(v), n-2) for v, n in zip(p, array.shape)]
+        corner = array[tuple(slice(b, b+2) for b in base)]
+        for v, b in zip(p, base):
+            corner = corner[0]*(1-(v-b))+corner[1]*(v-b)
+        result.append(corner)
+    return np.array(result)
+
+
+POINTS = [[0, 0, 0], [3.5, 2.25, 1], [8, 6, 4], [3.75, 2.5, 3.5], [4, 3, 0.125]]
+LINE = [[8*i/10, 1.0, 4-4*i/10] for i in range(11)]
+
+
+def when(condition, value):
+    return lambda step: value(step) if condition(step) else None
+
+
+# name: (port, settings, value of a step or None, axes)
+CASES = {
+    'all': ('phi', {}, lambda s: whole('phi', s), ('x', 'y', 'z')),
+    'plane': ('phi', {'selection': {'z': 2}}, lambda s: whole('phi', s)[:, :, 2], ('x', 'y')),
+    'last_plane': ('phi', {'selection': {'x': -1}}, lambda s: whole('phi', s)[-1], ('y', 'z')),
+    'box': ('phi', {'selection': {'x': [1, 7, 3], 'y': [-3, -1]}, 'dtype': 'float32'},
+            lambda s: whole('phi', s)[1:8:3, 4:].astype(np.float32), ('x', 'y', 'z')),
+    'row': ('phi', {'selection': {'y': 6, 'z': [0, 4, 2]}}, lambda s: whole('phi', s)[:, 6, ::2], ('x', 'z')),
+    'single': ('phi', {'selection': {'x': 8, 'y': 0, 'z': 3}}, lambda s: whole('phi', s)[8:9, 0, 3], ('value',)),
+    'max': ('phi', {'reduce': 'max'}, lambda s: whole('phi', s).max(keepdims=True)[0, 0], ('value',)),
+    'mean_z': ('phi', {'reduce': {'op': 'mean', 'over': ['z']}}, lambda s: whole('phi', s).mean(axis=2), ('x', 'y')),
+    'sum_xy': ('phi', {'selection': {'x': [2, 6], 'y': [1, 5, 2]}, 'reduce': {'op': 'sum', 'over': ['x', 'y']}},
+               lambda s: whole('phi', s)[2:7, 1:6:2].sum(axis=(0, 1)), ('z',)),
+    'min_x': ('phi', {'reduce': {'op': 'min', 'over': ['x']}, 'dtype': 'float32'},
+              lambda s: whole('phi', s).min(axis=0).astype(np.float32), ('y', 'z')),
+    'points': ('phi', {'points': POINTS}, lambda s: interpolate(whole('phi', s), POINTS), ('point',)),
+    'line': ('phi', {'line': {'from': [0, 1, 4], 'to': [8, 1, 0], 'count': 11}, 'every': 2},
+             when(lambda s: s % 2 == 0, lambda s: interpolate(whole('phi', s), LINE)), ('point',)),
+    'schedule': ('rho', {'every': 3, 'start': 2, 'stop': 11, 'selection': {'x': [0, 3]}},
+                 when(lambda s: s in (2, 5, 8, 11), lambda s: whole('rho', s)[:4]), ('x', 'y', 'z')),
+    'trigger': ('phi', {'trigger': {'field': 'rho', 'reduce': 'max', 'above': 3}, 'selection': {'z': 0}},
+                when(lambda s: s % 4 == 3, lambda s: whole('phi', s)[:, :, 0]), ('x', 'y')),
+    'trigger_self': ('rho', {'trigger': {'field': 'rho', 'reduce': 'mean', 'below': 1, 'selection': {'x': [5, 8]}}, 'every': 2},
+                     when(lambda s: s % 4 == 0, lambda s: whole('rho', s)), ('x', 'y', 'z')),
+    'flags': ('flags', {'selection': {'y': 1}}, lambda s: whole('flags', s)[:, 1], ('x', 'z')),
+    'flag_sum': ('flags', {'reduce': 'sum'}, lambda s: np.array([whole('flags', s).sum()], float), ('value',)),
+    'surface': ('surface', {}, lambda s: whole('surface', s), ('x', 'y')),
+    'rows': ('particles', {}, rows, ('row', 'column')),
+    'fast': ('particles', {'selection': {'vz': [5, 10]}, 'columns': ['vz', 'x'], 'every': 4},
+             when(lambda s: s % 4 == 0, lambda s: rows(s)[rows(s)[:, 1] >= 5][:, [1, 0]]), ('row', 'column')),
+    'sample': ('particles', {'sample': 10, 'dtype': 'float32'},
+               lambda s: rows(s)[rows(s)[:, 2] % 10 == 0].astype(np.float32), ('row', 'column')),
+    'nothing': ('particles', {'selection': {'x': [1000, 2000]}, 'columns': ['id'], 'every': 7},
+                when(lambda s: s % 7 == 0, lambda s: np.zeros((0, 1))), ('row', 'column')),
+}
+
+
+def connections(producer='sim', consumer='viewer'):
+    return [{'from': f'{producer}.{port}', 'to': f'{consumer}.{name}', **settings}
+            for name, (port, settings, _, _) in CASES.items()]
+
+
+def wanted(port, step):
+    """Whether a connection reads this port at this step, as the producer must see it."""
+    for source, settings, _, _ in CASES.values():
+        start, stop = settings.get('start', 0), settings.get('stop', step)
+        if start <= step <= stop and (step-start) % settings.get('every', 1) == 0 and \
+                port in (source, settings.get('trigger', {}).get('field')):
+            return True
+    return False

@@ -21,12 +21,12 @@ static void check(int rc, cotocoa_context *ctx, cotocoa_error *error)
 
 int main(int argc, char **argv)
 {
-    if (argc != 3) return 2;
+    if (argc != 2) return 2;
     int borrowed = getenv("COTOCOA_TEST_BORROWED") != NULL;
     if (borrowed) MPI_Init(&argc, &argv);
     cotocoa_context *ctx;
     cotocoa_error error = {0};
-    check(cotocoa_open(argv[1], argv[2], &ctx, &error), NULL, &error);
+    check(cotocoa_open(argv[1], NULL, &ctx, &error), NULL, &error);
     int rank;
     MPI_Comm_rank(cotocoa_comm(ctx), &rank);
     int steps = getenv("COTOCOA_TEST_STEPS") ? atoi(getenv("COTOCOA_TEST_STEPS")) : 100;
@@ -40,6 +40,7 @@ int main(int argc, char **argv)
             cotocoa_send_options options = cotocoa_send_defaults();
             options.step = step; options.has_time = 1; options.time = step*0.01;
             options.offset[0] = rank*3;
+            options.global_shape[0] = 6; options.global_shape[1] = 5; options.global_shape[2] = 7;
             check(cotocoa_send(ctx, "field", &view, &options, &error), ctx, &error);
             memset(field, 0, sizeof(field));
         }
@@ -49,7 +50,7 @@ int main(int argc, char **argv)
         MPI_Comm_size(MPI_COMM_WORLD, &source_ranks);
         int consumer_ranks;
         MPI_Comm_size(cotocoa_comm(ctx), &consumer_ranks);
-        source_ranks -= consumer_ranks+1;
+        source_ranks -= consumer_ranks;
         cotocoa_message *saved = NULL;
         for (;;) {
             cotocoa_message *message;

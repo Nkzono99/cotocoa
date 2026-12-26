@@ -1,5 +1,4 @@
 #include "ctca.h"
-#include "ctca_internal.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,11 +21,11 @@ int main(int argc,char **argv)
                 int value=rank*1000+step*10+i;
                 if(dtype==0) data.i[i]=value; else if(dtype==1) data.f[i]=value; else data.d[i]=value;
             }
-            ctca_sync_area(area); params[0]=rank; params[1]=step; int64_t handle;
+            params[0]=rank; params[1]=step; int64_t handle;
             if(dtype==0) CTCAR_sendreq_withint_hdl(params,2,data.i,4,&handle);
             else if(dtype==1) CTCAR_sendreq_withreal4_hdl(params,2,data.f,4,&handle);
             else CTCAR_sendreq_withreal8_hdl(params,2,data.d,4,&handle);
-            CTCAR_wait(handle); ctca_sync_area(area);
+            CTCAR_wait(handle);
             for(int i=0;i<4;++i) {
                 double actual=dtype==0 ? data.i[i] : (dtype==1 ? data.f[i] : data.d[i]);
                 if(actual!=-(rank*1000+step*10+i)) MPI_Abort(MPI_COMM_WORLD,1);

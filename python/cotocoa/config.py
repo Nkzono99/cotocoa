@@ -1,81 +1,183 @@
-"""Static validation and manifest compilation; never initializes MPI."""
+"""Static validation of a configuration and its translation to a plan; never initializes MPI."""
 from __future__ import annotations
 from dataclasses import dataclass
-import hashlib
-import json
 import math
 import os
 from pathlib import Path
 import re
 import shutil
-import yaml
 
 
 class ConfigError(ValueError):
     pass
 
 
-class UniqueLoader(yaml.SafeLoader):
-    pass
+REDUCTIONS = ('min', 'max', 'sum', 'mean')
+REMOVED = {
+    'shape': 'the shape is taken from the array at every send',
+    'global_shape': 'pass global_shape to send, or let the Assembler derive it',
+    'mode': 'borrow and send may be used on the same port',
+    'distribution': 'every rank sends its own array',
+}
+MAX_POINTS = 65536
 
 
-def _mapping(loader,node,deep=False):
-    result={}
-    for key_node,value_node in node.value:
-        key=loader.construct_object(key_node,deep=deep)
-        if not isinstance(key,str) or key in result:
-            raise ConfigError(f'duplicate or non-string setting: {key!r}')
-        result[key]=loader.construct_object(value_node,deep=deep)
-    return result
+def _read_yaml(path):
+    import yaml
+
+    class UniqueLoader(yaml.SafeLoader):
+        pass
+
+    def mapping(loader, node, deep=False):
+        result = {}
+        for key_node, value_node in node.value:
+            key = loader.construct_object(key_node, deep=deep)
+            if not isinstance(key, str) or key in result:
+                raise ConfigError(f'duplicate or non-string setting: {key!r}')
+            result[key] = loader.construct_object(value_node, deep=deep)
+        return result
+
+    UniqueLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, mapping)
+    if path.stat().st_size > 1048576:
+        raise ConfigError('configuration exceeds 1 MiB')
+    try:
+        return yaml.load(path.read_text(encoding='utf-8'), Loader=UniqueLoader)
+    except yaml.YAMLError as exc:
+        raise ConfigError(f'invalid YAML: {exc}') from exc
 
 
-UniqueLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,_mapping)
-
-
-def _keys(value,allowed,required,where):
-    if not isinstance(value,dict):
+def _keys(value, allowed, required, where):
+    if not isinstance(value, dict):
         raise ConfigError(f'{where} must be a mapping')
-    unknown=set(value)-set(allowed)
-    missing=set(required)-set(value)
+    unknown = set(value)-set(allowed)
+    missing = set(required)-set(value)
     if unknown or missing:
         raise ConfigError(f'{where}: unknown={sorted(unknown)}, missing={sorted(missing)}')
 
 
-def _integer(value,where,maximum):
-    if type(value) is not int or not 1<=value<=maximum:
-        raise ConfigError(f'{where} must be an integer from 1 to {maximum}')
+def _integer(value, where, low=1, high=2**63-1):
+    if type(value) is not int or not low <= value <= high:
+        raise ConfigError(f'{where} must be an integer from {low} to {high}')
     return value
 
 
-def _name(value,where):
-    if not isinstance(value,str) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_-]{0,62}',value):
+def _real(value, where):
+    if type(value) not in (int, float) or not math.isfinite(value):
+        raise ConfigError(f'{where} must be a finite number')
+    return value
+
+
+def _name(value, where):
+    if not isinstance(value, str) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_-]{0,62}', value):
         raise ConfigError(f'{where} must be a name of at most 63 ASCII characters')
-    if value=='__coupler__':
-        raise ConfigError('__coupler__ is reserved')
     return value
 
 
-def _label(value,where):
-    if not isinstance(value,str) or not value or len(value.encode('utf-8'))>63:
+def _label(value, where):
+    if not isinstance(value, str) or not value.strip() or len(value.encode('utf-8')) > 63:
         raise ConfigError(f'{where} must contain 1 to 63 UTF-8 bytes')
-    if any(ord(ch)<32 or ord(ch)==127 for ch in value):
-        raise ConfigError(f'{where} cannot contain control characters')
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in value) or value != value.strip():
+        raise ConfigError(f'{where} cannot contain control characters or outer blanks')
     return value
 
 
-def _shape(value,where):
-    if not isinstance(value,list) or not 1<=len(value)<=3:
-        raise ConfigError(f'{where}: expected one to three dimensions')
-    return [_integer(x,where,2**63-1) for x in value]
+def _choice(value, where, allowed):
+    if not isinstance(value, str) or value not in allowed:
+        raise ConfigError(f'{where} must be one of {", ".join(allowed)}, not {value!r}')
+    return value
 
 
-def _bytes(c):
-    return math.prod(c['shape'])*{'int32':4,'float32':4,'float64':8}[c['dtype']]
+def _names(value, where, most):
+    if not isinstance(value, list) or not 1 <= len(value) <= most:
+        raise ConfigError(f'{where} must list 1 to {most} names')
+    names = [_name(x, where) for x in value]
+    if len(set(names)) != len(names):
+        raise ConfigError(f'{where} repeats a name')
+    return names
+
+
+def _selection(value, where, keyword):
+    if not isinstance(value, dict):
+        raise ConfigError(f'{where} must map axis or column names to a value, [low, high] or [low, high, stride]')
+    lines = []
+    for name, chosen in value.items():
+        _name(name, where)
+        if type(chosen) in (int, float):
+            words = [_real(chosen, f'{where}.{name}')]
+        elif isinstance(chosen, list) and len(chosen) in (2, 3):
+            words = [_real(x, f'{where}.{name}') for x in chosen[:2]]
+            words += [_integer(x, f'{where}.{name} stride') for x in chosen[2:]]
+        else:
+            raise ConfigError(f'{where}.{name} must be a value, [low, high] or [low, high, stride]')
+        lines.append(' '.join([keyword, name, *map(repr, words)]))
+    return lines
+
+
+def _points(points, where):
+    if not isinstance(points, list) or not 1 <= len(points) <= MAX_POINTS:
+        raise ConfigError(f'{where} must list 1 to {MAX_POINTS} points')
+    if not all(isinstance(p, list) and 1 <= len(p) <= 3 and len(p) == len(points[0]) for p in points):
+        raise ConfigError(f'{where} must give the same one to three coordinates for each point')
+    return ['point '+' '.join(repr(float(_real(x, where))) for x in p) for p in points]
+
+
+def _line(value, where):
+    _keys(value, {'from', 'to', 'count'}, {'from', 'to', 'count'}, where)
+    count = _integer(value['count'], f'{where}.count', 2, MAX_POINTS)
+    ends = value['from'], value['to']
+    if not all(isinstance(p, list) and 1 <= len(p) <= 3 for p in ends) or len(ends[0]) != len(ends[1]):
+        raise ConfigError(f'{where} needs from and to with one to three coordinates')
+    a, b = ([_real(x, where) for x in p] for p in ends)
+    return _points([[p+(q-p)*i/(count-1) for p, q in zip(a, b)] for i in range(count)], where)
+
+
+def extraction_lines(c, where):
+    """The plan lines for what a connection takes from a published port."""
+    lines = []
+    for key in ('every', 'sample'):
+        if key in c:
+            lines.append(f'{key} {_integer(c[key], f"{where}.{key}")}')
+    for key in ('start', 'stop'):
+        if key in c:
+            lines.append(f'{key} {_integer(c[key], f"{where}.{key}", -2**63)}')
+    if 'dtype' in c:
+        lines.append(f'dtype {_choice(c["dtype"], f"{where}.dtype", ("float64", "float32"))}')
+    if 'selection' in c:
+        lines += _selection(c['selection'], f'{where}.selection', 'select')
+    if 'reduce' in c:
+        reduce = c['reduce'] if isinstance(c['reduce'], dict) else {'op': c['reduce']}
+        _keys(reduce, {'op', 'over'}, {'op'}, f'{where}.reduce')
+        over = _names(reduce['over'], f'{where}.reduce.over', 3) if 'over' in reduce else []
+        lines.append(' '.join(['reduce', _choice(reduce['op'], f'{where}.reduce', REDUCTIONS), *over]))
+    if 'points' in c and 'line' in c:
+        raise ConfigError(f'{where}: give either points or line')
+    if 'points' in c:
+        lines += _points(c['points'], f'{where}.points')
+    if 'line' in c:
+        lines += _line(c['line'], f'{where}.line')
+    if ('points' in c or 'line' in c) and any(key in c for key in ('selection', 'reduce', 'columns')):
+        raise ConfigError(f'{where}: points cannot be combined with selection, reduce or columns')
+    if 'columns' in c:
+        lines.append(' '.join(['columns', *_names(c['columns'], f'{where}.columns', 32)]))
+    if 'trigger' in c:
+        t = c['trigger']
+        _keys(t, {'field', 'reduce', 'above', 'below', 'selection'}, {'field', 'reduce'}, f'{where}.trigger')
+        if ('above' in t) == ('below' in t):
+            raise ConfigError(f'{where}.trigger needs either above or below')
+        side = 'above' if 'above' in t else 'below'
+        lines.append(' '.join(['trigger', _name(t['field'], f'{where}.trigger.field'),
+                               _choice(t['reduce'], f'{where}.trigger.reduce', REDUCTIONS),
+                               side, repr(float(_real(t[side], f'{where}.trigger.{side}')))]))
+        lines += _selection(t.get('selection', {}), f'{where}.trigger.selection', 'trigger_select')
+    return lines
+
+
+EXTRACTION = {'every', 'start', 'stop', 'selection', 'reduce', 'points', 'line', 'columns', 'sample', 'dtype', 'trigger'}
 
 
 @dataclass(frozen=True)
 class Plan:
-    config: Path
+    config: Path | None
     producers: tuple
     consumers: tuple
     programs: dict
@@ -83,176 +185,151 @@ class Plan:
     runtime: dict
 
     @property
-    def producer(self):
-        return self.producers[0]
-
-    @property
-    def consumer(self):
-        return self.consumers[0]
-
-    @property
-    def connection(self):
-        return self.connections[0]
-
-    @property
     def ranks(self):
-        return sum(p['ranks'] for p in self.programs.values())+1
+        """All ranks of the job, or None if a program leaves its number open."""
+        ranks = [p['ranks'] for p in self.programs.values()]
+        return None if None in ranks else sum(ranks)
 
-    @property
-    def snapshot_bytes(self):
-        return sum(_bytes(c) for c in self.connections)
-
-    @property
-    def producer_buffer_bytes(self):
-        return sum(self.programs[c['from'].split('.')[0]]['ranks']*c['buffer_slots']*_bytes(c)
-                   for c in self.connections if c['mode']=='snapshot')
-
-    @property
-    def consumer_buffer_bytes(self):
-        return sum(p['ranks']*max(_bytes(c) for c in self.connections if c['to'].split('.')[0]==name)
-                   for name,p in self.programs.items() if name in self.consumers)
-
-    @property
-    def queue_capacity(self):
-        return sum(self.programs[c['from'].split('.')[0]]['ranks']*c['buffer_slots'] for c in self.connections)
-
-    def manifest(self):
-        canonical=json.dumps({'programs':self.programs,'connections':self.connections,'runtime':self.runtime},
-                             sort_keys=True,separators=(',',':'))
-        digest=hashlib.sha256(canonical.encode()).hexdigest()
-        ids={name:i for i,name in enumerate(self.programs)}
-        lines=['COTOCOA_MANIFEST 3',digest,str(self.runtime['timeout_seconds']),
-               f'{len(self.programs)} {len(self.connections)}']
-        for name,p in self.programs.items():
-            role=0 if name in self.producers else 2
-            lines.extend([name,f'{role} {p["ranks"]} {p["group_size"]}'])
+    def text(self):
+        lines = ['COTOCOA_PLAN 1', f'timeout {self.runtime["timeout_seconds"]!r}']
+        for name, p in self.programs.items():
+            words = ['program', name]
+            if p['ranks']:
+                words.append(str(p['ranks']))
+                if p['group_size']:
+                    words.append(str(p['group_size']))
+            lines.append(' '.join(words))
         for c in self.connections:
-            ndim=len(c['shape'])
-            source,source_port=c['from'].split('.')
-            target,target_port=c['to'].split('.')
-            dtype={'float64':1,'float32':2,'int32':3}[c['dtype']]
-            kind=0 if c['kind']=='stream' else 1
-            delivery=0 if c['delivery']=='all' else 1
-            mode=0 if c['mode']=='snapshot' else 1
-            lines.extend([c['name'],f'{ids[source]} {ids[target]}',source_port,target_port,
-                          f'{dtype} {ndim} {c["buffer_slots"]} {kind} {delivery} {mode}',
-                          ' '.join(map(str,c['shape']+[1]*(3-ndim))),
-                          ' '.join(map(str,c['global_shape']+[1]*(3-ndim))),
-                          *(c['axes']+[f'axis_{d}' for d in range(ndim,3)]),c['units'],c['time_unit']])
+            lines += [f'connection {c["name"]}', 'from '+c['from'].replace('.', ' '), 'to '+c['to'].replace('.', ' ')]
+            if c['kind'] == 'task':
+                lines.append('task')
+            if c['delivery'] == 'latest':
+                lines.append('latest')
+            lines.append(f'slots {c["buffer_slots"]}')
+            if 'axes' in c:
+                lines.append('axes '+' '.join(c['axes']))
+            lines += [f'{key} {c[key]}' for key in ('units', 'time_unit') if key in c]
+            lines += extraction_lines(c, c['name'])
         return '\n'.join(lines)+'\n'
 
 
-def load_config(path,*,check_executables=True):
-    path=Path(path).resolve()
-    if path.stat().st_size>1048576:
-        raise ConfigError('configuration exceeds 1 MiB')
-    try:
-        data=yaml.load(path.read_text(encoding='utf-8'),Loader=UniqueLoader)
-    except yaml.YAMLError as exc:
-        raise ConfigError(f'invalid YAML: {exc}') from exc
-    _keys(data,{'schema','programs','connections','runtime'},{'schema','programs','connections'},'config')
-    if type(data['schema']) is not int or data['schema']!=1:
-        raise ConfigError('unsupported schema; expected 1')
-    runtime=data.get('runtime',{})
-    _keys(runtime,{'timeout_seconds'},set(),'runtime')
-    timeout=runtime.get('timeout_seconds',0)
-    if type(timeout) not in (int,float) or not math.isfinite(timeout) or timeout<0:
-        raise ConfigError('timeout_seconds must be a nonnegative finite number')
-    runtime={'timeout_seconds':float(timeout)}
-    programs=data['programs']
-    if not isinstance(programs,dict) or not 2<=len(programs)<=64:
-        raise ConfigError('programs must contain 2 to 64 producer/consumer programs')
-    normalized={}
-    for name,p in programs.items():
-        _name(name,'program')
-        _keys(p,{'command','ranks','group_size'},{'command','ranks'},name)
-        ranks=_integer(p['ranks'],f'{name}.ranks',1000000)
-        group=_integer(p.get('group_size',ranks),f'{name}.group_size',1000000)
-        if ranks%group:
-            raise ConfigError(f'{name}: ranks must be divisible by group_size')
-        command=p['command']
-        if not isinstance(command,list) or not command or any(not isinstance(x,str) or not x or '\0' in x for x in command):
+def _programs(raw):
+    if not isinstance(raw, dict) or not 2 <= len(raw) <= 64:
+        raise ConfigError('programs must contain 2 to 64 programs')
+    programs = {}
+    for name, p in raw.items():
+        _name(name, 'program')
+        p = {} if p is None else p
+        _keys(p, {'command', 'ranks', 'group_size'}, set(), name)
+        ranks = _integer(p['ranks'], f'{name}.ranks', high=1000000) if 'ranks' in p else None
+        group = _integer(p['group_size'], f'{name}.group_size', high=1000000) if 'group_size' in p else None
+        if group and (not ranks or ranks % group):
+            raise ConfigError(f'{name}: ranks must be a multiple of group_size')
+        command = p.get('command')
+        if command is not None and (not isinstance(command, list) or not command or any(
+                not isinstance(x, str) or not x or '\0' in x for x in command)):
             raise ConfigError(f'{name}.command must be a non-empty argv list')
-        command=list(command)
-        if '/' in command[0]:
-            command[0]=os.path.abspath(path.parent/command[0])  # Preserve venv symlinks.
-        else:
-            executable=shutil.which(command[0])
-            if executable: command[0]=executable
-            elif check_executables: raise ConfigError(f'{name}: executable not found: {command[0]}')
-        if check_executables and (not Path(command[0]).is_file() or not os.access(command[0],os.X_OK)):
-            raise ConfigError(f'{name}: command is not executable: {command[0]}')
-        normalized[name]={'command':command,'ranks':ranks,'group_size':group}
-    raw=data['connections']
-    if not isinstance(raw,list) or not 1<=len(raw)<=256:
+        programs[name] = {'command': command, 'ranks': ranks, 'group_size': group}
+    return programs
+
+
+def _connection(entry, programs, taken):
+    for key, reason in REMOVED.items():
+        if isinstance(entry, dict) and key in entry:
+            raise ConfigError(f'connection.{key} no longer exists: {reason}; remove it')
+    _keys(entry, {'name', 'from', 'to', 'kind', 'delivery', 'buffer_slots', 'axes', 'units', 'time_unit'} | EXTRACTION,
+          {'from', 'to'}, 'connection')
+    c = dict(entry)
+    ends = []
+    for key in ('from', 'to'):
+        if not isinstance(c[key], str) or c[key].count('.') != 1:
+            raise ConfigError(f'connection.{key} must be program.port')
+        program, port = c[key].split('.')
+        _name(program, key)
+        _name(port, key)
+        if program not in programs:
+            raise ConfigError(f'connection.{key}: unknown program {program}')
+        ends.append((program, port))
+    if ends[0][0] == ends[1][0]:
+        raise ConfigError('a connection joins two different programs')
+    if 'name' not in c:
+        base = ends[1][1][:58]
+        c['name'] = next(n for n in (base, *(f'{base}_{i}' for i in range(2, 1000))) if n not in taken)
+    if _name(c['name'], 'connection.name') in taken:
+        raise ConfigError(f'duplicate connection name: {c["name"]}')
+    c['kind'] = _choice(c.get('kind', 'stream'), 'kind', ('stream', 'task'))
+    c['delivery'] = _choice(c.get('delivery', 'all'), 'delivery', ('all', 'latest'))
+    c['buffer_slots'] = _integer(c.get('buffer_slots', 2), 'buffer_slots', high=4094)
+    if 'axes' in c:
+        c['axes'] = _names(c['axes'], 'axes', 3)
+    for key in ('units', 'time_unit'):
+        if key in c:
+            _label(c[key], key)
+    if c['kind'] == 'task' and (c['delivery'] != 'all' or EXTRACTION & set(c)):
+        raise ConfigError(f'{c["name"]}: tasks deliver every array as it was submitted')
+    if c['delivery'] == 'latest' and c['buffer_slots'] < 2:
+        raise ConfigError(f'{c["name"]}: latest requires at least two buffer_slots')
+    extraction_lines(c, c['name'])
+    return c
+
+
+def parse_config(data, *, path=None):
+    _keys(data, {'schema', 'programs', 'connections', 'runtime'}, {'programs', 'connections'}, 'config')
+    if data.get('schema', 2) != 2:
+        raise ConfigError('unsupported schema; expected 2. Schema 2 takes types and shapes from the arrays: '
+                          'remove schema, dtype, shape, global_shape, mode and distribution')
+    runtime = data.get('runtime') or {}
+    _keys(runtime, {'timeout_seconds'}, set(), 'runtime')
+    timeout = float(_real(runtime.get('timeout_seconds', 0), 'timeout_seconds'))
+    if timeout < 0:
+        raise ConfigError('timeout_seconds must not be negative')
+    programs = _programs(data['programs'])
+    raw = data['connections']
+    if not isinstance(raw, list) or not 1 <= len(raw) <= 256:
         raise ConfigError('connections must contain 1 to 256 entries')
-    connections=[]; names=set(); producers=set(); consumers=set(); requests={name:0 for name in programs}
-    fields={}; destinations=set()
+    connections = []
     for entry in raw:
-        _keys(entry,{'name','from','to','dtype','shape','axes','global_shape','units','time_unit',
-                     'mode','distribution','delivery','buffer_slots','kind'},
-                    {'name','from','to','dtype','shape','axes','global_shape'},'connection')
-        c=dict(entry)
-        _name(c['name'],'connection.name')
-        if c['name'] in names: raise ConfigError(f'duplicate connection name: {c["name"]}')
-        names.add(c['name'])
-        endpoints=[]
-        for key in ('from','to'):
-            if not isinstance(c[key],str) or c[key].count('.')!=1:
-                raise ConfigError(f'connection.{key} must be program.port')
-            program,port=c[key].split('.')
-            _name(program,key); _name(port,key)
-            if program not in programs: raise ConfigError(f'connection.{key}: unknown program {program}')
-            endpoints.append(program)
-        source,target=endpoints
-        if source==target: raise ConfigError('producer and consumer must be different programs')
-        producers.add(source); consumers.add(target)
-        for key,default,allowed in (('kind','stream',{'stream','task'}),('mode','snapshot',{'snapshot','borrow'}),
-                                    ('delivery','all',{'all','latest'}),('distribution','shards',{'shards'})):
-            value=c.setdefault(key,default)
-            if not isinstance(value,str) or value not in allowed:
-                raise ConfigError(f'unsupported {key}: {value!r}')
-        if not isinstance(c['dtype'],str) or c['dtype'] not in {'int32','float32','float64'}:
-            raise ConfigError('dtype must be int32, float32 or float64')
-        c['shape']=_shape(c['shape'],'shape'); c['global_shape']=_shape(c['global_shape'],'global_shape')
-        ndim=len(c['shape'])
-        if len(c['global_shape'])!=ndim or any(g<s for s,g in zip(c['shape'],c['global_shape'])):
-            raise ConfigError('global_shape must cover and match the rank of local shape')
-        if math.prod(c['shape'])>(2**31-1)//8:
-            raise ConfigError('snapshot exceeds the transport element limit')
-        if not isinstance(c['axes'],list) or len(c['axes'])!=ndim:
-            raise ConfigError('axes must name each logical dimension')
-        c['axes']=[_name(x,'axis') for x in c['axes']]
-        if len(set(c['axes']))!=ndim: raise ConfigError('axis names must be unique')
-        for key in ('units','time_unit'): c[key]=_label(c.get(key,'1'),key)
-        c['buffer_slots']=_integer(c.get('buffer_slots',2),'buffer_slots',4094)
-        if c['kind']=='task' and c['delivery']!='all':
-            raise ConfigError('tasks require delivery: all')
-        if c['delivery']=='latest' and c['buffer_slots']<2:
-            raise ConfigError('latest requires at least two buffer_slots')
-        requests[source]+=c['buffer_slots']
-        if requests[source]>4094: raise ConfigError(f'{source}: total outgoing buffer_slots exceeds 4094')
-        signature=tuple(json.dumps(c[k],sort_keys=True) for k in
-                        ('dtype','shape','global_shape','axes','units','time_unit','kind','mode'))
-        if c['from'] in fields:
-            if fields[c['from']]!=signature or c['kind']=='task':
-                raise ConfigError('fan-out requires identical stream schemas; task ports have one destination')
-        fields[c['from']]=signature
-        if (c['from'],c['to']) in destinations: raise ConfigError('duplicate connection endpoints')
-        destinations.add((c['from'],c['to']))
-        connections.append(c)
-    if producers & consumers: raise ConfigError('programs cannot mix producer/consumer roles or form cycles')
-    if producers | consumers != set(programs): raise ConfigError('every program must be connected')
-    for name,p in normalized.items():
-        if name in producers and p['group_size']!=p['ranks']:
-            raise ConfigError('producer programs use all their ranks in one group')
-        if name in consumers and p['group_size']!=p['ranks'] and any(
-                c['to'].split('.')[0]==name and c['kind']=='stream' for c in connections):
-            raise ConfigError('multiple worker groups require task-only incoming connections')
-    producers=tuple(sorted(producers)); consumers=tuple(sorted(consumers))
-    if sum(normalized[name]['ranks'] for name in producers)>524288:
-        raise ConfigError('producer rank total exceeds the legacy request encoding limit (524288)')
-    ordered={name:normalized[name] for name in (*producers,*consumers)}
-    plan=Plan(path,producers,consumers,ordered,tuple(connections),runtime)
-    if plan.queue_capacity>=2**31-1: raise ConfigError('Coupler request capacity overflows')
-    return plan
+        connections.append(_connection(entry, programs, {c['name'] for c in connections}))
+    first = {c['from'].split('.')[0] for c in connections}
+    second = {c['to'].split('.')[0] for c in connections}
+    if first & second:
+        raise ConfigError(f'a program cannot both send and receive: {sorted(first & second)}')
+    if first | second != set(programs):
+        raise ConfigError(f'programs without a connection: {sorted(set(programs)-first-second)}')
+    ports = [c['from'] for c in connections]
+    for c in connections:
+        if c['kind'] == 'task' and ports.count(c['from']) > 1:
+            raise ConfigError(f'{c["from"]}: a task port has one destination')
+    for name, p in programs.items():
+        if p['group_size'] and p['group_size'] != p['ranks'] and (
+                name in first or any(c['to'].split('.')[0] == name and c['kind'] != 'task' for c in connections)):
+            raise ConfigError(f'{name}: several groups are for programs that only receive tasks')
+    producers = tuple(n for n in programs if n in first)
+    consumers = tuple(n for n in programs if n in second)
+    return Plan(path, producers, consumers, {n: programs[n] for n in producers+consumers}, tuple(connections),
+                {'timeout_seconds': timeout})
+
+
+def load_config(config):
+    """A Plan from a YAML file or from the same settings as a dict."""
+    if isinstance(config, dict):
+        return parse_config(config)
+    path = Path(config).resolve()
+    return parse_config(_read_yaml(path), path=path)
+
+
+def commands(plan):
+    """What `cotocoa run` starts: (ranks, argv) of each program."""
+    result = []
+    for name, p in plan.programs.items():
+        if not p['command'] or not p['ranks']:
+            raise ConfigError(f'{name}: cotocoa run needs command and ranks')
+        command = list(p['command'])
+        if '/' in command[0]:
+            command[0] = os.path.abspath(plan.config.parent/command[0])  # Preserve venv symlinks.
+        else:
+            command[0] = shutil.which(command[0]) or command[0]
+        if not Path(command[0]).is_file() or not os.access(command[0], os.X_OK):
+            raise ConfigError(f'{name}: command is not executable: {command[0]}')
+        result.append((p['ranks'], command))
+    return result

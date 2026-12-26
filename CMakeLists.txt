@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(cotocoa VERSION 0.3.0 LANGUAGES C)
+project(cotocoa VERSION 0.4.0 LANGUAGES C)
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 option(COTOCOA_ENABLE_FORTRAN "Build Fortran bindings and examples" ON)
@@ -9,13 +9,17 @@ if(COTOCOA_ENABLE_FORTRAN)
     find_package(MPI REQUIRED COMPONENTS Fortran)
 endif()
 
-add_library(cotocoa SHARED src/ctca.c src/ctca_f.c src/cotocoa.c src/cotocoa_plan.c src/cotocoa_assembly.c)
+add_library(cotocoa SHARED src/ctca.c src/ctca_f.c src/cotocoa.c src/cotocoa_plan.c src/cotocoa_export.c
+    src/cotocoa_assembly.c src/cotocoa_launch.c)
 target_compile_features(cotocoa PRIVATE c_std_11)
+if(NOT WIN32)
+    target_link_libraries(cotocoa PRIVATE m)
+endif()
 target_include_directories(cotocoa PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_link_libraries(cotocoa PUBLIC MPI::MPI_C)
-set_target_properties(cotocoa PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION 2)
+set_target_properties(cotocoa PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION 3)
 
 if(COTOCOA_ENABLE_FORTRAN)
 add_library(cotocoa_fortran src/cotocoa_mod.f90 src/ctca_mod.f90 src/ctca_int8_mod.f90)
@@ -32,8 +36,6 @@ install(DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/modules/
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/cotocoa FILES_MATCHING PATTERN "*.mod")
 endif()
 
-add_executable(cotocoa-coupler app/cotocoa_coupler.c)
-target_link_libraries(cotocoa-coupler PRIVATE cotocoa)
 add_executable(cotocoa-probe app/cotocoa_probe.c)
 target_include_directories(cotocoa-probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(cotocoa-probe PRIVATE cotocoa)
@@ -47,9 +49,9 @@ target_link_libraries(snapshot_fortran PRIVATE cotocoa_fortran)
 add_executable(task_fortran examples/tasks/fortran.f90)
 target_link_libraries(task_fortran PRIVATE cotocoa_fortran)
 endif()
-set_target_properties(cotocoa-coupler cotocoa-probe PROPERTIES
+set_target_properties(cotocoa-probe PROPERTIES
     INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}")
-install(TARGETS cotocoa cotocoa-coupler cotocoa-probe EXPORT cotocoaTargets
+install(TARGETS cotocoa cotocoa-probe EXPORT cotocoaTargets
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})

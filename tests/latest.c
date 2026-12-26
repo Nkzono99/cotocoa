@@ -10,9 +10,9 @@ static void require(int ok,cotocoa_context *ctx,const char *text)
 }
 int main(int argc,char **argv)
 {
-    if(argc!=3) return 2;
+    if (argc != 2) return 2;
     cotocoa_context *ctx=NULL; cotocoa_error error={0};
-    if(cotocoa_open(argv[1],argv[2],&ctx,&error)) cotocoa_abort(ctx,&error);
+    if(cotocoa_open(argv[1],NULL,&ctx,&error)) cotocoa_abort(ctx,&error);
     int rank; MPI_Comm_rank(cotocoa_comm(ctx),&rank);
     if(!strcmp(argv[1],"producer")) {
         double field[3]; int64_t shape[1]={3};

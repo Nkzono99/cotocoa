@@ -14,7 +14,7 @@ import sys
 import time
 import uuid
 
-from .config import ConfigError, load_config
+from .config import ConfigError, commands, load_config
 
 
 def _binary(name, path=None):
@@ -23,12 +23,6 @@ def _binary(name, path=None):
         if candidate and Path(candidate).is_file() and os.access(candidate,os.X_OK):
             return str(Path(candidate).resolve())
     raise ConfigError(f'{name} is not executable; build/install it or pass its explicit path')
-
-
-def _commands(plan,coupler,manifest):
-    before=[(plan.programs[name]['ranks'],plan.programs[name]['command']) for name in plan.producers]
-    after=[(plan.programs[name]['ranks'],plan.programs[name]['command']) for name in plan.consumers]
-    return [*before,(1,[coupler,str(manifest)]),*after]
 
 
 def _launch_command(launcher,commands,directory,ranks,phase):
@@ -122,12 +116,12 @@ def _run(plan,args):
     if args.launcher=='slurm' and not os.environ.get('SLURM_JOB_ID'):
         raise ConfigError('--launcher slurm requires an existing Slurm allocation')
     probe=_binary('cotocoa-probe',args.probe) if args.action=='probe' or args.probe_first else None
-    coupler=_binary('cotocoa-coupler',args.coupler) if args.action=='run' else None
+    programs=commands(plan)
     directory=(args.run_dir or plan.config.parent/'.cotocoa'/'runs'/
                (datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')+'-'+uuid.uuid4().hex[:8])).resolve()
     directory.mkdir(parents=True,exist_ok=False)
-    manifest=directory/'cotocoa.manifest'
-    manifest.write_text(plan.manifest(),encoding='utf-8')
+    plan_file=directory/'cotocoa.plan'
+    plan_file.write_text(plan.text(),encoding='utf-8')
     record={'state':'probing' if probe else 'running','kind':args.action,'ranks':plan.ranks,
             'config':str(plan.config),'pid':os.getpid(),'hostname':socket.gethostname(),
             'slurm_job_id':os.environ.get('SLURM_JOB_ID'),'started_at':datetime.now(timezone.utc).isoformat(),
@@ -135,18 +129,18 @@ def _run(plan,args):
     path=directory/'run.json'
     _save(path,record)
     print(f'cotocoa: run record: {directory}',flush=True)
-    env=dict(os.environ,COTOCOA_MANIFEST=str(manifest),COTOCOA_RUN_DIR=str(directory))
+    env=dict(os.environ,COTOCOA_PLAN=str(plan_file),COTOCOA_RUN_DIR=str(directory))
     started=time.monotonic()
     timeout=plan.runtime['timeout_seconds']
     phases=[]
-    if probe: phases.append(('probing',[(plan.ranks,[probe,str(manifest)])]))
-    if coupler: phases.append(('running',_commands(plan,coupler,manifest)))
+    if probe: phases.append(('probing',[(plan.ranks,[probe])]))
+    if args.action=='run': phases.append(('running',programs))
     process=None
     try:
         rc=0
-        for phase,commands in phases:
+        for phase,parts in phases:
             record['state']=phase
-            command=_launch_command(args.launcher,commands,directory,plan.ranks,phase)
+            command=_launch_command(args.launcher,parts,directory,plan.ranks,phase)
             record['launcher_command']=command; _save(path,record)
             remaining=max(0.001,timeout-(time.monotonic()-started)) if timeout else None
             process=subprocess.Popen(command,cwd=plan.config.parent,env=env,start_new_session=True)
@@ -182,7 +176,6 @@ def main(argv=None):
         if action=='plan': command.add_argument('--output',type=Path)
         if action in ('run','probe'):
             command.add_argument('--launcher',required=True,choices=('mpiexec','slurm'))
-            command.add_argument('--coupler')
             command.add_argument('--probe')
             command.add_argument('--probe-first',action='store_true')
             command.add_argument('--run-dir',type=Path)
@@ -194,14 +187,11 @@ def main(argv=None):
         if args.action=='status': return _status(args.run_dir,args.json)
         plan=load_config(args.config)
         if args.action=='check':
-            print(f"valid: {','.join(plan.producers)} -> {','.join(plan.consumers)}; {plan.ranks} ranks including Coupler")
+            print(f"valid: {','.join(plan.producers)} -> {','.join(plan.consumers)}; {plan.ranks or 'an open number of'} ranks")
         elif args.action=='plan':
             print(json.dumps({'ranks':plan.ranks,'producers':plan.producers,'consumers':plan.consumers,
-                'programs':plan.programs,'connections':plan.connections,'coupler_ranks':1,
-                'snapshot_bytes':plan.snapshot_bytes,'producer_buffer_bytes':plan.producer_buffer_bytes,
-                'consumer_buffer_bytes':plan.consumer_buffer_bytes,'python_extra_copy_bytes_per_rank':plan.snapshot_bytes,
-                'queue_capacity':plan.queue_capacity},indent=2))
-            if args.output: args.output.write_text(plan.manifest(),encoding='utf-8')
+                'programs':plan.programs,'connections':plan.connections},indent=2))
+            if args.output: args.output.write_text(plan.text(),encoding='utf-8')
         else: return _run(plan,args)
     except (ConfigError,OSError,ValueError) as exc:
         print(f'cotocoa: {exc}',file=sys.stderr)

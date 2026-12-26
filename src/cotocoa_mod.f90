@@ -3,10 +3,12 @@ module cotocoa
   implicit none
   private
   public :: ctca_context, ctca_message, ctca_status, ctca_ticket, ctca_assembler
+  public :: ctca_column, ctca_row_filter, ctca_column_of
+  public :: ctca_launch_rank, ctca_launch_size, ctca_exec
   integer, parameter, public :: COTOCOA_FLOAT64=1, COTOCOA_FLOAT32=2, COTOCOA_INT32=3
   integer, parameter, public :: COTOCOA_STREAM=0, COTOCOA_TASK=1
   integer, parameter, public :: COTOCOA_ALL=0, COTOCOA_LATEST=1
-  integer, parameter, public :: COTOCOA_SNAPSHOT=0, COTOCOA_BORROW=1
+  integer, parameter, public :: COTOCOA_ARRAY=0, COTOCOA_GRID=1, COTOCOA_ROWS=2
 
   type, bind(c) :: c_error
     integer(c_int) :: code
@@ -23,7 +25,7 @@ module cotocoa
     integer(c_int64_t) :: step
     integer(c_int) :: has_time
     real(c_double) :: time
-    integer(c_int64_t) :: offset(3)
+    integer(c_int64_t) :: offset(3), global_shape(3)
   end type
 
   type, bind(c) :: c_metadata
@@ -35,8 +37,37 @@ module cotocoa
     integer(c_int) :: dtype, ndim
     integer(c_int) :: kind, connection_id, source_count
     character(c_char) :: name(64), port(64), source(64)
-    integer(c_int) :: delivery, mode
+    integer(c_int) :: delivery, form, grid_ndim, column_count
+    integer(c_int64_t) :: grid_shape(3)
+    character(c_char) :: grid_axes(64, 3)
   end type
+
+  type, bind(c) :: c_grid
+    integer(c_int) :: dtype, ndim
+    integer(c_int64_t) :: shape(3), offset(3), count(3)
+    character(c_char) :: axes(64, 3), units(64), time_unit(64)
+  end type
+
+  !> A column of a table that stays where the program keeps it; see ctca_column_of.
+  type, bind(c) :: ctca_column
+    type(c_ptr) :: data
+    integer(c_int) :: dtype
+    integer(c_int64_t) :: stride
+    real(c_double) :: scale
+  end type
+
+  !> Rows count only where low <= value <= high.
+  type, bind(c) :: ctca_row_filter
+    type(ctca_column) :: column
+    real(c_double) :: low, high
+  end type
+
+  !> Describe a one-dimensional array, also a component of an array of derived type,
+  !> without copying it. The array needs the TARGET attribute and must stay unchanged
+  !> until publish_rows.
+  interface ctca_column_of
+    module procedure column_real64, column_real32, column_int32, column_int64
+  end interface
 
   type :: ctca_status
     integer :: code = 0
@@ -86,6 +117,19 @@ module cotocoa
     generic :: submit_borrow => submit_borrow_real64_1, submit_borrow_real64_2, submit_borrow_real64_3, &
                                submit_borrow_real32_1, submit_borrow_real32_2, submit_borrow_real32_3, &
                                submit_borrow_int32_1, submit_borrow_int32_2, submit_borrow_int32_3
+    procedure :: define => context_define
+    procedure :: define_rows => context_define_rows
+    procedure :: wants => context_wants
+    procedure :: needed => context_needed
+    procedure, private :: publish_real64_1, publish_real64_2, publish_real64_3
+    procedure, private :: publish_real32_1, publish_real32_2, publish_real32_3
+    procedure, private :: publish_int32_1, publish_int32_2, publish_int32_3
+    generic :: publish => publish_real64_1, publish_real64_2, publish_real64_3, &
+                         publish_real32_1, publish_real32_2, publish_real32_3, &
+                         publish_int32_1, publish_int32_2, publish_int32_3
+    procedure :: rows_begin => context_rows_begin
+    procedure :: rows_scan => context_rows_scan
+    procedure :: publish_rows => context_publish_rows
     procedure :: receive => context_receive
     procedure :: next_task => context_next_task
     procedure :: flush => context_flush
@@ -123,7 +167,11 @@ module cotocoa
     procedure :: source => message_source
     procedure :: source_count => message_source_count
     procedure :: delivery => message_delivery
-    procedure :: mode => message_mode
+    procedure :: form => message_form
+    procedure :: grid_shape => message_grid_shape
+    procedure :: grid_axes => message_grid_axes
+    procedure :: positions => message_positions
+    procedure :: columns => message_columns
   end type
 
   type :: ctca_assembler
@@ -222,9 +270,10 @@ module cotocoa
       type(c_error), intent(out) :: error
       integer(c_int) :: rc
     end function
-    function c_open(name, config, ctx, error) bind(c, name='cotocoa_open') result(rc)
+    function c_open(name, plan, ctx, error) bind(c, name='cotocoa_open') result(rc)
       import
-      character(c_char), intent(in) :: name(*), config(*)
+      character(c_char), intent(in) :: name(*)
+      type(c_ptr), value :: plan
       type(c_ptr), intent(out) :: ctx
       type(c_error), intent(out) :: error
       integer(c_int) :: rc
@@ -245,13 +294,6 @@ module cotocoa
       type(c_ptr), value :: ctx
       type(c_error), intent(in) :: error
     end subroutine
-    function c_make_view(data, ndim, shape, order) bind(c, name='cotocoa_view_f64') result(view)
-      import
-      type(c_ptr), value :: data
-      integer(c_int), value :: ndim, order
-      integer(c_int64_t), intent(in) :: shape(3)
-      type(c_view) :: view
-    end function
     function c_send(ctx, name, view, options, error) bind(c, name='cotocoa_send') result(rc)
       import
       type(c_ptr), value :: ctx
@@ -261,19 +303,109 @@ module cotocoa
       type(c_error), intent(out) :: error
       integer(c_int) :: rc
     end function
-    function c_make_view_f32(data, ndim, shape, order) bind(c, name='cotocoa_view_f32') result(view)
+    function c_define_grid(ctx, name, grid, error) bind(c, name='cotocoa_define_grid') result(rc)
       import
-      type(c_ptr), value :: data
-      integer(c_int), value :: ndim, order
-      integer(c_int64_t), intent(in) :: shape(3)
-      type(c_view) :: view
+      type(c_ptr), value :: ctx
+      character(c_char), intent(in) :: name(*)
+      type(c_grid), intent(in) :: grid
+      type(c_error), intent(out) :: error
+      integer(c_int) :: rc
     end function
-    function c_make_view_i32(data, ndim, shape, order) bind(c, name='cotocoa_view_i32') result(view)
+    function c_define_rows(ctx, name, columns, names, id_column, time_unit, error) &
+        bind(c, name='cotocoa_define_rows') result(rc)
       import
-      type(c_ptr), value :: data
-      integer(c_int), value :: ndim, order
-      integer(c_int64_t), intent(in) :: shape(3)
-      type(c_view) :: view
+      type(c_ptr), value :: ctx
+      character(c_char), intent(in) :: name(*), time_unit(*)
+      integer(c_int), value :: columns, id_column
+      type(c_ptr), intent(in) :: names(*)
+      type(c_error), intent(out) :: error
+      integer(c_int) :: rc
+    end function
+    function c_wants(ctx, name, step, wanted, error) bind(c, name='cotocoa_wants') result(rc)
+      import
+      type(c_ptr), value :: ctx
+      character(c_char), intent(in) :: name(*)
+      integer(c_int64_t), value :: step
+      integer(c_int), intent(out) :: wanted
+      type(c_error), intent(out) :: error
+      integer(c_int) :: rc
+    end function
+    function c_needed(ctx, name, offset, count, error) bind(c, name='cotocoa_needed') result(rc)
+      import
+      type(c_ptr), value :: ctx
+      character(c_char), intent(in) :: name(*)
+      integer(c_int64_t), intent(out) :: offset(3), count(3)
+      type(c_error), intent(out) :: error
+      integer(c_int) :: rc
+    end function
+    function c_publish(ctx, name, view, options, error) bind(c, name='cotocoa_publish') result(rc)
+      import
+      type(c_ptr), value :: ctx
+      character(c_char), intent(in) :: name(*)
+      type(c_view), intent(in) :: view
+      type(c_options), intent(in) :: options
+      type(c_error), intent(out) :: error
+      integer(c_int) :: rc
+    end function
+    function c_rows_begin(ctx, name, step, columns, filters, filter, lanes, error) &
+        bind(c, name='cotocoa_rows_begin') result(rc)
+      import
+      type(c_ptr), value :: ctx
+      character(c_char), intent(in) :: name(*)
+      integer(c_int64_t), value :: step
+      type(ctca_column), intent(in) :: columns(*)
+      integer(c_int), value :: filters, lanes
+      type(ctca_row_filter), intent(in) :: filter(*)
+      type(c_error), intent(out) :: error
+      integer(c_int) :: rc
+    end function
+    function c_rows_scan(ctx, name, lane, first, count, error) bind(c, name='cotocoa_rows_scan') result(rc)
+      import
+      type(c_ptr), value :: ctx
+      character(c_char), intent(in) :: name(*)
+      integer(c_int), value :: lane
+      integer(c_int64_t), value :: first, count
+      type(c_error), intent(out) :: error
+      integer(c_int) :: rc
+    end function
+    function c_publish_rows(ctx, name, options, error) bind(c, name='cotocoa_publish_rows') result(rc)
+      import
+      type(c_ptr), value :: ctx
+      character(c_char), intent(in) :: name(*)
+      type(c_options), intent(in) :: options
+      type(c_error), intent(out) :: error
+      integer(c_int) :: rc
+    end function
+    function c_positions(message, axis, capacity, values, count, error) &
+        bind(c, name='cotocoa_message_positions') result(rc)
+      import
+      type(c_ptr), value :: message
+      integer(c_int), value :: axis
+      integer(c_int64_t), value :: capacity
+      type(c_ptr), value :: values
+      integer(c_int64_t), intent(out) :: count
+      type(c_error), intent(out) :: error
+      integer(c_int) :: rc
+    end function
+    function c_column(message, column) bind(c, name='cotocoa_message_column') result(name)
+      import
+      type(c_ptr), value :: message
+      integer(c_int), value :: column
+      type(c_ptr) :: name
+    end function
+    function ctca_launch_rank() bind(c, name='cotocoa_launch_rank') result(rank)
+      import
+      integer(c_int) :: rank
+    end function
+    function ctca_launch_size() bind(c, name='cotocoa_launch_size') result(size)
+      import
+      integer(c_int) :: size
+    end function
+    function c_exec(command, error) bind(c, name='cotocoa_exec') result(rc)
+      import
+      character(c_char), intent(in) :: command(*)
+      type(c_error), intent(out) :: error
+      integer(c_int) :: rc
     end function
     function c_receive(ctx, name, message, error) bind(c, name='cotocoa_receive') result(rc)
       import
@@ -390,23 +522,38 @@ contains
     end do
   end subroutine
 
-  subroutine context_open(self, name, config, status)
+  !> plan: the connections as text, from a program that has them; see src/cotocoa_plan.h.
+  subroutine context_open(self, name, plan, status)
     class(ctca_context), intent(inout) :: self
     character(len=*), intent(in) :: name
-    character(len=*), optional, intent(in) :: config
+    character(len=*), optional, intent(in) :: plan
     type(ctca_status), optional, intent(out) :: status
     type(c_error) :: error
+    type(c_ptr) :: text
+    character(kind=c_char), allocatable, target :: buffer(:)
     integer(c_int) :: rc
-    character(len=:), allocatable :: path
-    path = 'cotocoa.yaml'
-    if (present(config)) path = config
+    text = c_null_ptr
+    if (present(plan)) then
+      buffer = transfer(plan//c_null_char, [c_null_char])
+      text = c_loc(buffer)
+    end if
     if (c_associated(self%handle)) then
       call local_error(error, 'Context is already open')
       rc = -2
     else
-      rc = c_open(trim(name)//c_null_char, trim(path)//c_null_char, self%handle, error)
+      rc = c_open(trim(name)//c_null_char, text, self%handle, error)
     end if
     call report(rc, error, self%handle, status)
+  end subroutine
+
+  !> Replace this process, before MPI_Init, by another program; returns only on failure.
+  subroutine ctca_exec(command, status)
+    character(len=*), intent(in) :: command
+    type(ctca_status), optional, intent(out) :: status
+    type(c_error) :: error
+    integer(c_int) :: rc
+    rc = c_exec(trim(command)//c_null_char, error)
+    call report(rc, error, c_null_ptr, status)
   end subroutine
 
   subroutine context_close(self, status)
@@ -426,6 +573,182 @@ contains
   end function
 
   include 'cotocoa_arrays.inc'
+
+  function distance(to, from) result(bytes)
+    type(c_ptr), intent(in) :: to, from
+    integer(c_int64_t) :: bytes
+    bytes = int(transfer(to, 0_c_intptr_t) - transfer(from, 0_c_intptr_t), c_int64_t)
+  end function
+
+  function options_of(step, time, offset, global_shape) result(options)
+    integer(c_int64_t), optional, intent(in) :: step
+    real(c_double), optional, intent(in) :: time
+    integer(c_int64_t), optional, intent(in) :: offset(:), global_shape(:)
+    type(c_options) :: options
+    options = c_options(0_c_int64_t, 0_c_int, 0.0_c_double, 0_c_int64_t, 0_c_int64_t)
+    if (present(step)) options%step = step
+    if (present(time)) then
+      options%has_time = 1
+      options%time = time
+    end if
+    if (present(offset)) options%offset(:min(3, size(offset))) = offset(:min(3, size(offset)))
+    if (present(global_shape)) &
+      options%global_shape(:min(3, size(global_shape))) = global_shape(:min(3, size(global_shape)))
+  end function
+
+  subroutine put_label(field, text)
+    character(kind=c_char), intent(out) :: field(64)
+    character(len=*), intent(in) :: text
+    integer :: i
+    field = c_null_char
+    do i = 1, min(len_trim(text), 63)
+      field(i) = text(i:i)
+    end do
+  end subroutine
+
+  !> Offer a grid. offset and shape give the points this rank owns (offset from 0).
+  !> Collective in the program, before the first wants or publish.
+  subroutine context_define(self, name, global_shape, offset, shape, dtype, axes, units, time_unit, status)
+    class(ctca_context), intent(inout) :: self
+    character(len=*), intent(in) :: name
+    integer(c_int64_t), intent(in) :: global_shape(:), offset(:), shape(:)
+    integer, optional, intent(in) :: dtype
+    character(len=*), optional, intent(in) :: axes(:), units, time_unit
+    type(ctca_status), optional, intent(out) :: status
+    type(c_error) :: error
+    type(c_grid) :: grid
+    integer :: d, n
+    integer(c_int) :: rc
+    n = size(global_shape)
+    if (n < 1 .or. n > 3 .or. size(offset) /= n .or. size(shape) /= n) then
+      call local_error(error, 'define: needs one to three axes for global_shape, offset and shape')
+      call report(error%code, error, self%handle, status)
+      return
+    end if
+    grid%dtype = COTOCOA_FLOAT64
+    if (present(dtype)) grid%dtype = dtype
+    grid%ndim = n
+    grid%shape = 1
+    grid%offset = 0
+    grid%count = 1
+    grid%shape(:n) = global_shape
+    grid%offset(:n) = offset
+    grid%count(:n) = shape
+    grid%axes = c_null_char
+    grid%units = c_null_char
+    grid%time_unit = c_null_char
+    if (present(axes)) then
+      do d = 1, min(n, size(axes))
+        call put_label(grid%axes(:, d), axes(d))
+      end do
+    end if
+    if (present(units)) call put_label(grid%units, units)
+    if (present(time_unit)) call put_label(grid%time_unit, time_unit)
+    rc = c_define_grid(self%handle, trim(name)//c_null_char, grid, error)
+    call report(rc, error, self%handle, status)
+  end subroutine
+
+  !> Offer a table. id_column: which column (from 1) identifies a row over time.
+  subroutine context_define_rows(self, name, columns, id_column, time_unit, status)
+    class(ctca_context), intent(inout) :: self
+    character(len=*), intent(in) :: name, columns(:)
+    integer, optional, intent(in) :: id_column
+    character(len=*), optional, intent(in) :: time_unit
+    type(ctca_status), optional, intent(out) :: status
+    type(c_error) :: error
+    character(kind=c_char), target :: labels(64, size(columns))
+    type(c_ptr) :: names(size(columns))
+    character(len=64) :: unit
+    integer(c_int) :: rc, id
+    integer :: i
+    do i = 1, size(columns)
+      call put_label(labels(:, i), columns(i))
+      names(i) = c_loc(labels(1, i))
+    end do
+    id = -1
+    if (present(id_column)) id = int(id_column - 1, c_int)
+    unit = ''
+    if (present(time_unit)) unit = time_unit
+    rc = c_define_rows(self%handle, trim(name)//c_null_char, size(columns, kind=c_int), names, id, &
+                       trim(unit)//c_null_char, error)
+    call report(rc, error, self%handle, status)
+  end subroutine
+
+  !> Whether a connection takes this port at this step.
+  function context_wants(self, name, step, status) result(wanted)
+    class(ctca_context), intent(in) :: self
+    character(len=*), intent(in) :: name
+    integer(c_int64_t), intent(in) :: step
+    type(ctca_status), optional, intent(out) :: status
+    logical :: wanted
+    type(c_error) :: error
+    integer(c_int) :: rc, flag
+    flag = 0
+    rc = c_wants(self%handle, trim(name)//c_null_char, step, flag, error)
+    wanted = flag /= 0
+    call report(rc, error, self%handle, status)
+  end function
+
+  !> The box of grid points this rank must have for publish; shape is 0 if none.
+  subroutine context_needed(self, name, offset, shape, status)
+    class(ctca_context), intent(in) :: self
+    character(len=*), intent(in) :: name
+    integer(c_int64_t), intent(out) :: offset(3), shape(3)
+    type(ctca_status), optional, intent(out) :: status
+    type(c_error) :: error
+    integer(c_int) :: rc
+    rc = c_needed(self%handle, trim(name)//c_null_char, offset, shape, error)
+    call report(rc, error, self%handle, status)
+  end subroutine
+
+  !> columns in the order of define_rows; lanes: how many threads will scan.
+  subroutine context_rows_begin(self, name, step, columns, filters, lanes, status)
+    class(ctca_context), intent(inout) :: self
+    character(len=*), intent(in) :: name
+    integer(c_int64_t), intent(in) :: step
+    type(ctca_column), intent(in) :: columns(:)
+    type(ctca_row_filter), optional, intent(in) :: filters(:)
+    integer, optional, intent(in) :: lanes
+    type(ctca_status), optional, intent(out) :: status
+    type(c_error) :: error
+    type(ctca_row_filter) :: none(1)
+    integer(c_int) :: rc, count
+    count = 1
+    if (present(lanes)) count = int(lanes, c_int)
+    if (present(filters)) then
+      rc = c_rows_begin(self%handle, trim(name)//c_null_char, step, columns, &
+                        size(filters, kind=c_int), filters, count, error)
+    else
+      rc = c_rows_begin(self%handle, trim(name)//c_null_char, step, columns, 0_c_int, none, count, error)
+    end if
+    call report(rc, error, self%handle, status)
+  end subroutine
+
+  !> Select from rows first to first+count-1 (first from 1). lane counts from 0, as
+  !> omp_get_thread_num() does; threads with different lanes may call at the same time.
+  subroutine context_rows_scan(self, name, lane, first, count, status)
+    class(ctca_context), intent(in) :: self
+    character(len=*), intent(in) :: name
+    integer, intent(in) :: lane
+    integer(c_int64_t), intent(in) :: first, count
+    type(ctca_status), optional, intent(out) :: status
+    type(c_error) :: error
+    integer(c_int) :: rc
+    rc = c_rows_scan(self%handle, trim(name)//c_null_char, int(lane, c_int), first - 1, count, error)
+    call report(rc, error, self%handle, status)
+  end subroutine
+
+  subroutine context_publish_rows(self, name, step, time, status)
+    class(ctca_context), intent(inout) :: self
+    character(len=*), intent(in) :: name
+    integer(c_int64_t), intent(in) :: step
+    real(c_double), optional, intent(in) :: time
+    type(ctca_status), optional, intent(out) :: status
+    type(c_error) :: error
+    integer(c_int) :: rc
+    rc = c_publish_rows(self%handle, trim(name)//c_null_char, options_of(step, time), error)
+    call report(rc, error, self%handle, status)
+  end subroutine
 
   subroutine context_receive(self, name, message, has_message, status)
     class(ctca_context), intent(inout) :: self
@@ -679,9 +1002,56 @@ contains
     integer :: value
     value=self%meta%delivery
   end function
-  function message_mode(self) result(value)
+  function message_form(self) result(value)
     class(ctca_message), intent(in) :: self
     integer :: value
-    value=self%meta%mode
+    value=self%meta%form
+  end function
+
+  !> The producer's grid that a frame was taken from.
+  function message_grid_shape(self) result(value)
+    class(ctca_message), intent(in) :: self
+    integer(c_int64_t), allocatable :: value(:)
+    value = self%meta%grid_shape(:self%meta%grid_ndim)
+  end function
+
+  function message_grid_axes(self) result(value)
+    class(ctca_message), intent(in) :: self
+    character(len=64), allocatable :: value(:)
+    integer :: i
+    allocate(value(self%meta%grid_ndim))
+    do i = 1, self%meta%grid_ndim
+      value(i) = label(self%meta%grid_axes(:,i))
+    end do
+  end function
+
+  !> Positions of a frame on an axis (from 1) of the producer's grid, in grid points
+  !> counted from 0; empty for an axis that was reduced.
+  function message_positions(self, axis, status) result(value)
+    class(ctca_message), intent(in) :: self
+    integer, intent(in) :: axis
+    type(ctca_status), optional, intent(out) :: status
+    real(c_double), allocatable, target :: value(:)
+    type(c_error) :: error
+    integer(c_int64_t) :: count
+    integer(c_int) :: rc
+    count = 0
+    rc = c_positions(self%handle, int(axis - 1, c_int), 0_c_int64_t, c_null_ptr, count, error)
+    allocate(value(count))
+    if (rc == 0 .and. count > 0) &
+      rc = c_positions(self%handle, int(axis - 1, c_int), count, c_loc(value), count, error)
+    call report(rc, error, c_null_ptr, status)
+  end function
+
+  function message_columns(self) result(value)
+    class(ctca_message), intent(in) :: self
+    character(len=64), allocatable :: value(:)
+    character(kind=c_char), pointer :: text(:)
+    integer :: i
+    allocate(value(self%meta%column_count))
+    do i = 1, self%meta%column_count
+      call c_f_pointer(c_column(self%handle, int(i - 1, c_int)), text, [64])
+      value(i) = label(text)
+    end do
   end function
 end module cotocoa

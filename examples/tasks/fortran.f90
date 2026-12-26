@@ -11,7 +11,7 @@ program task_example
   logical :: available
   character(len=64) :: name
   call get_command_argument(1,name)
-  call ctx%open(trim(name),config='tasks.yaml')
+  call ctx%open(trim(name))
   if(trim(name)=='producer') then
     do step=0,9
       input=real([step,step+1,step+2],c_double)

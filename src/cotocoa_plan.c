@@ -1,233 +1,194 @@
+#define _POSIX_C_SOURCE 200809L
 #include "cotocoa_plan.h"
-#include <ctype.h>
 #include <errno.h>
-#include <inttypes.h>
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#define MAX_WORDS 72
+
 size_t ctco_itemsize(int dtype)
 {
-    return dtype == COTOCOA_FLOAT64 ? 8 :
-        (dtype == COTOCOA_FLOAT32 || dtype == COTOCOA_INT32 ? 4 : 0);
-}
-
-static int fail(cotocoa_error *error, const char *message, const char *path)
-{
-    if (error) {
-        error->code = COTOCOA_INVALID;
-        snprintf(error->message,sizeof(error->message),"%s: %.350s",message,path ? path : "");
-    }
-    return COTOCOA_INVALID;
-}
-
-static int line(FILE *file, char *out, size_t capacity)
-{
-    char buffer[512];
-    if (!fgets(buffer,sizeof(buffer),file)) return 0;
-    size_t n = strlen(buffer);
-    if (!n || buffer[n-1]!='\n' || n>capacity) return 0;
-    buffer[n-1]='\0';
-    memcpy(out,buffer,n);
-    return 1;
+    return dtype==COTOCOA_FLOAT64 || dtype==COTOCOA_INT64 ? 8 :
+        (dtype==COTOCOA_FLOAT32 || dtype==COTOCOA_INT32 ? 4 : 0);
 }
 
 static int name(const char *text)
 {
-    if (!*text || strlen(text)>63 || !strcmp(text,"__coupler__")) return 0;
-    for (size_t i=0;text[i];++i) {
+    if(!*text || strlen(text)>63) return 0;
+    for(size_t i=0;text[i];++i) {
         unsigned char c=(unsigned char)text[i];
-        if (!(c=='_' || (c>='a' && c<='z') || (c>='A' && c<='Z') ||
-              (i && ((c>='0' && c<='9') || c=='-')))) return 0;
+        if(!(c=='_' || (c>='a' && c<='z') || (c>='A' && c<='Z') ||
+             (i && ((c>='0' && c<='9') || c=='-')))) return 0;
     }
     return 1;
 }
-
-/* Parse decimal integers with range checking, including malformed manifests
- * that did not come from the Python compiler. Never overflow scanf's int. */
-static int numbers(FILE *file, int64_t *values, size_t count)
+static int copy_name(char *out,const char *text)
+{ if(!name(text)) return 0; strcpy(out,text); return 1; }
+static int integer(const char *text,int64_t low,int64_t high,int64_t *out)
 {
-    char buffer[512], *cursor=buffer;
-    if (!line(file,buffer,sizeof(buffer))) return 0;
-    for (size_t i=0;i<count;++i) {
-        while (isspace((unsigned char)*cursor)) ++cursor;
-        if (!*cursor) return 0;
-        char *end;
-        errno=0;
-        intmax_t value=strtoimax(cursor,&end,10);
-        if (errno || end==cursor || (*end && !isspace((unsigned char)*end)) ||
-            value<INT64_MIN || value>INT64_MAX) return 0;
-        values[i]=(int64_t)value;
-        cursor=end;
-    }
-    while (isspace((unsigned char)*cursor)) ++cursor;
-    return !*cursor;
+    char *end; errno=0; long long v=strtoll(text,&end,10);
+    if(errno || end==text || *end || v<low || v>high) return 0;
+    *out=v; return 1;
 }
+static int count(const char *text,int high,int *out)
+{ int64_t v; if(!integer(text,1,high,&v)) return 0; *out=(int)v; return 1; }
+static int real(const char *text,double *out)
+{ char *end; *out=strtod(text,&end); return end!=text && !*end && isfinite(*out); }
+static int one_of(const char *text,const char *const *names,int n)
+{ for(int i=0;i<n;++i) if(!strcmp(text,names[i])) return i+1; return 0; }
+static const char *const reductions[]={"min","max","sum","mean"};
 
-static int bound(int64_t value, int low, int high)
-{ return value>=low && value<=high; }
-
-static int validate(ctco_plan *p)
+static int range(char **w,int n,ctco_range *ranges,int *used,int capacity)
 {
-    int64_t world=1, sources=0, queued=0;
-    int requests[COTOCOA_MAX_PROGRAMS]={0};
-    int incoming[COTOCOA_MAX_PROGRAMS]={0}, outgoing[COTOCOA_MAX_PROGRAMS]={0};
-    int seen_consumer=0;
+    if(*used==capacity || n<3 || n>5) return 0;
+    ctco_range *r=&ranges[*used]; r->stride=1; r->fixed=n==3;
+    if(!copy_name(r->name,w[1]) || !real(w[2],&r->low) || !real(w[n==3 ? 2 : 3],&r->high) ||
+       (n==5 && !integer(w[4],1,INT64_MAX,&r->stride))) return 0;
+    for(int i=0;i<*used;++i) if(!strcmp(r->name,ranges[i].name)) return 0;
+    ++*used; return 1;
+}
+static int find_program(const ctco_plan *p,const char *text)
+{
+    for(int i=0;i<p->program_count;++i) if(!strcmp(p->programs[i].name,text)) return i;
+    return -1;
+}
+/* One line that describes a connection; 0 if it is not valid. */
+static int connection_line(ctco_plan *p,ctco_connection *c,char **w,int n,const char *rest)
+{
+    ctco_extract *x=&c->extract; const char *key=w[0];
+    if(!strcmp(key,"from")) return n==3 && (c->producer=find_program(p,w[1]))>=0 && copy_name(c->source_port,w[2]);
+    if(!strcmp(key,"to")) return n==3 && (c->consumer=find_program(p,w[1]))>=0 && copy_name(c->target_port,w[2]);
+    if(!strcmp(key,"task")) { c->kind=CTCO_TASK; return n==1; }
+    if(!strcmp(key,"latest")) { c->delivery=CTCO_LATEST; return n==1; }
+    if(!strcmp(key,"slots")) return n==2 && count(w[1],4094,&c->slots);
+    if(!strcmp(key,"axes")) {
+        if(n<2 || n>4) return 0;
+        for(int d=1;d<n;++d) if(!copy_name(c->axes[d-1],w[d])) return 0;
+        return 1;
+    }
+    if(!strcmp(key,"units") || !strcmp(key,"time_unit")) {
+        if(n<2 || strlen(rest)>63) return 0;
+        strcpy(key[0]=='u' ? c->units : c->time_unit,rest); return 1;
+    }
+    x->given=1;
+    if(!strcmp(key,"every")) return n==2 && integer(w[1],1,INT64_MAX,&x->every);
+    if(!strcmp(key,"start")) return n==2 && integer(w[1],INT64_MIN,INT64_MAX,&x->start);
+    if(!strcmp(key,"stop")) return n==2 && integer(w[1],INT64_MIN,INT64_MAX,&x->stop);
+    if(!strcmp(key,"sample")) return n==2 && integer(w[1],1,INT64_MAX,&x->sample);
+    if(!strcmp(key,"dtype")) {
+        static const char *const types[]={"float64","float32"};
+        return n==2 && (x->dtype=one_of(w[1],types,2))!=0;
+    }
+    if(!strcmp(key,"select")) return range(w,n,x->ranges,&x->range_count,COTOCOA_MAX_COLUMNS);
+    if(!strcmp(key,"trigger_select")) return range(w,n,x->trigger_ranges,&x->trigger_range_count,3);
+    if(!strcmp(key,"reduce")) {
+        if(n<2 || n>5 || !(x->reduce=one_of(w[1],reductions,4))) return 0;
+        for(int i=2;i<n;++i) if(!copy_name(x->over[x->over_count++],w[i])) return 0;
+        return 1;
+    }
+    if(!strcmp(key,"point")) {
+        if(n<2 || n>4 || (x->point_ndim && x->point_ndim!=n-1) || x->point_count==COTOCOA_MAX_POINTS) return 0;
+        if(x->point_count%256==0) {
+            void *grown=realloc(x->points,(size_t)(x->point_count+256)*sizeof(*x->points));
+            if(!grown) return 0;
+            x->points=grown;
+        }
+        double *q=x->points[x->point_count]; q[0]=q[1]=q[2]=0; x->point_ndim=n-1;
+        for(int d=1;d<n;++d) if(!real(w[d],&q[d-1])) return 0;
+        ++x->point_count; return 1;
+    }
+    if(!strcmp(key,"columns")) {
+        if(n<2 || n>COTOCOA_MAX_COLUMNS+1) return 0;
+        for(int i=1;i<n;++i) if(!copy_name(x->columns[x->column_count++],w[i])) return 0;
+        return 1;
+    }
+    if(!strcmp(key,"trigger")) {
+        static const char *const sides[]={"above","below"};
+        return n==5 && copy_name(x->trigger_port,w[1]) && (x->trigger_reduce=one_of(w[2],reductions,4)) &&
+            (x->trigger=one_of(w[3],sides,2)) && real(w[4],&x->threshold);
+    }
+    return 0;
+}
+/* What only holds for the plan as a whole. Returns the reason if it is not valid. */
+static const char *validate(ctco_plan *p)
+{
+    int produces[COTOCOA_MAX_PROGRAMS]={0},consumes[COTOCOA_MAX_PROGRAMS]={0};
+    for(int i=0;i<p->connection_count;++i) {
+        ctco_connection *c=&p->connections[i]; ctco_extract *x=&c->extract;
+        if(!c->source_port[0] || !c->target_port[0]) return "a connection needs `from` and `to`";
+        produces[c->producer]=consumes[c->consumer]=1;
+        if(c->kind==CTCO_TASK && (c->delivery!=CTCO_ALL || x->given)) return "a task connection delivers every array as it was submitted";
+        if(c->delivery==CTCO_LATEST && c->slots<2) return "latest needs at least two slots";
+        if(x->point_count && (x->range_count || x->reduce || x->column_count)) return "points cannot be combined with select, reduce or columns";
+        if(x->trigger_range_count && !x->trigger) return "trigger_select needs a trigger";
+        for(int j=0;j<i;++j) {
+            ctco_connection *b=&p->connections[j];
+            if(!strcmp(c->name,b->name)) return "two connections have the same name";
+            if(c->producer==b->producer && !strcmp(c->source_port,b->source_port) &&
+               (c->kind==CTCO_TASK || b->kind==CTCO_TASK)) return "a task port has one destination";
+        }
+    }
     for(int i=0;i<p->program_count;++i) {
         ctco_program *a=&p->programs[i];
-        if(!name(a->name) || a->ranks<1 || a->ranks>1000000 || a->group_size<1 ||
-           a->ranks%a->group_size || (a->role!=CTCO_PRODUCER && a->role!=CTCO_CONSUMER)) return 0;
-        for(int j=0;j<i;++j) if(!strcmp(a->name,p->programs[j].name)) return 0;
-        if(a->role==CTCO_PRODUCER) {
-            if(seen_consumer || a->group_size!=a->ranks) return 0;
-            a->world_offset=(int)sources;
-            a->source_offset=(int)sources;
-            sources+=a->ranks;
-        } else seen_consumer=1;
-        world+=a->ranks;
-    }
-    if(!sources || sources>524288 || !seen_consumer || world>INT_MAX) return 0;
-    p->source_count=(int)sources;
-    p->coupler_rank=(int)sources;
-    p->world_size=(int)world;
-    int world_offset=(int)sources+1;
-    for(int i=0;i<p->program_count;++i) if(p->programs[i].role==CTCO_CONSUMER) {
-        p->programs[i].world_offset=world_offset;
-        world_offset+=p->programs[i].ranks;
-    }
-    for(int i=0;i<p->connection_count;++i) {
-        ctco_connection *c=&p->connections[i];
-        if(!name(c->name) || !name(c->source_port) || !name(c->target_port) ||
-           c->producer<0 || c->producer>=p->program_count ||
-           c->consumer<0 || c->consumer>=p->program_count ||
-           p->programs[c->producer].role!=CTCO_PRODUCER ||
-           p->programs[c->consumer].role!=CTCO_CONSUMER ||
-           !ctco_itemsize(c->dtype) || c->ndim<1 || c->ndim>3 ||
-           c->slots<1 || c->slots>4094 || c->kind<0 || c->kind>1 ||
-           c->delivery<0 || c->delivery>1 || c->mode<0 || c->mode>1) return 0;
-        if(c->kind==CTCO_TASK && c->delivery!=CTCO_ALL) return 0;
-        if(c->kind==CTCO_STREAM && p->programs[c->consumer].group_size!=p->programs[c->consumer].ranks) return 0;
-        if(c->delivery==CTCO_LATEST && c->slots<2) return 0;
-        c->elements=1;
-        for(int d=0;d<3;++d) {
-            if(c->shape[d]<1 || c->global_shape[d]<c->shape[d] || !name(c->axes[d]) ||
-               (d>=c->ndim && (c->shape[d]!=1 || c->global_shape[d]!=1)) ||
-               c->shape[d]>INT_MAX/8 || c->elements>(size_t)(INT_MAX/8)/(size_t)c->shape[d]) return 0;
-            for(int k=0;k<d && d<c->ndim;++k) if(!strcmp(c->axes[d],c->axes[k])) return 0;
-            c->elements*=(size_t)c->shape[d];
-        }
-        c->bytes=c->elements*ctco_itemsize(c->dtype);
-        if(c->bytes>SIZE_MAX/(size_t)c->slots || requests[c->producer]>4094-c->slots) return 0;
-        requests[c->producer]+=c->slots;
-        outgoing[c->producer]++;
-        incoming[c->consumer]++;
-        queued+=(int64_t)c->slots*p->programs[c->producer].ranks;
-        if(queued>INT_MAX-1) return 0;
-        for(int j=0;j<i;++j) {
-            ctco_connection *prior=&p->connections[j];
-            if(!strcmp(c->name,prior->name)) return 0;
-            if(c->producer==prior->producer && !strcmp(c->source_port,prior->source_port)) {
-                if(c->kind==CTCO_TASK || prior->kind==CTCO_TASK || c->dtype!=prior->dtype ||
-                   c->ndim!=prior->ndim || c->mode!=prior->mode ||
-                   memcmp(c->shape,prior->shape,sizeof(c->shape)) ||
-                   memcmp(c->global_shape,prior->global_shape,sizeof(c->global_shape)) ||
-                   memcmp(c->axes,prior->axes,sizeof(c->axes)) ||
-                   strcmp(c->units,prior->units) || strcmp(c->time_unit,prior->time_unit)) return 0;
-                if(c->consumer==prior->consumer && !strcmp(c->target_port,prior->target_port)) return 0;
-            }
+        if(produces[i]==consumes[i]) return produces[i] ? "a program cannot both send and receive" : "a program has no connection";
+        a->role=produces[i] ? CTCO_PRODUCER : CTCO_CONSUMER;
+        if(a->group_size && (!a->ranks || a->ranks%a->group_size)) return "ranks must be a multiple of the group size";
+        if(a->group_size && a->group_size!=a->ranks) {
+            if(a->role==CTCO_PRODUCER) return "a sending program is one group";
+            for(int k=0;k<p->connection_count;++k)
+                if(p->connections[k].consumer==i && p->connections[k].kind!=CTCO_TASK) return "several groups need task connections only";
         }
     }
-    p->max_requests=0;
-    for(int i=0;i<p->program_count;++i) {
-        if(p->programs[i].role==CTCO_PRODUCER && !outgoing[i]) return 0;
-        if(p->programs[i].role==CTCO_CONSUMER && !incoming[i]) return 0;
-        if(requests[i]>p->max_requests) p->max_requests=requests[i];
-    }
-    p->queue_capacity=(int)queued;
-    return 1;
+    return NULL;
 }
-
-int ctco_plan_read(const char *path, ctco_plan *p, cotocoa_error *error)
+void ctco_plan_free(ctco_plan *p)
 {
-    FILE *file=path ? fopen(path,"rb") : NULL;
-    char buffer[512];
-    int64_t values[8];
-    int ok=0, ch, version;
-    if(!file) return fail(error,"cannot open native manifest",path);
+    for(int i=0;i<p->connection_count;++i) free(p->connections[i].extract.points);
+    free(p->connections); p->connections=NULL; p->connection_count=0;
+}
+int ctco_plan_parse(const char *text,ctco_plan *p,cotocoa_error *error)
+{
     memset(p,0,sizeof(*p));
-    p->file_hash=UINT64_C(14695981039346656037);
-    size_t length=0;
-    while((ch=fgetc(file))!=EOF) {
-        if(++length>1048576) goto done;
-        p->file_hash=(p->file_hash^(unsigned char)ch)*UINT64_C(1099511628211);
+    ctco_connection *c=NULL; const char *reason="not a CoToCoA plan"; int number=0;
+    char line[4096];
+    while(text && *text) {
+        size_t length=strcspn(text,"\n"); ++number;
+        if(length>=sizeof(line)) { reason="line too long"; goto bad; }
+        memcpy(line,text,length); line[length]='\0';
+        text+=length+(text[length]=='\n');
+        char *rest=line+strcspn(line," "); while(*rest==' ') ++rest;
+        char value[4096]; strcpy(value,rest);
+        char *w[MAX_WORDS],*state=NULL; int n=0;
+        for(char *t=strtok_r(line," ",&state);t;t=strtok_r(NULL," ",&state)) { if(n==MAX_WORDS) { reason="too many words"; goto bad; } w[n++]=t; }
+        if(number==1) { if(n!=2 || strcmp(w[0],"COTOCOA_PLAN") || strcmp(w[1],"1")) goto bad; continue; }
+        if(!n) continue;
+        reason="invalid line";
+        if(!strcmp(w[0],"timeout")) { if(n!=2 || !real(w[1],&p->timeout) || p->timeout<0) goto bad; }
+        else if(!strcmp(w[0],"program")) {
+            ctco_program *a=&p->programs[p->program_count];
+            if(n<2 || n>4 || p->program_count==COTOCOA_MAX_PROGRAMS || find_program(p,w[1])>=0 || !copy_name(a->name,w[1]) ||
+               (n>2 && !count(w[2],INT_MAX,&a->ranks)) || (n>3 && !count(w[3],INT_MAX,&a->group_size))) goto bad;
+            ++p->program_count;
+        } else if(!strcmp(w[0],"connection")) {
+            if(n!=2 || p->connection_count==COTOCOA_MAX_CONNECTIONS) goto bad;
+            ctco_connection *grown=realloc(p->connections,(size_t)(p->connection_count+1)*sizeof(*grown));
+            if(!grown) { reason="out of memory"; goto bad; }
+            p->connections=grown; c=&grown[p->connection_count++]; memset(c,0,sizeof(*c));
+            c->slots=2; c->extract.every=1; c->extract.sample=1; c->extract.stop=INT64_MAX;
+            if(!copy_name(c->name,w[1])) goto bad;
+        } else if(!c || !connection_line(p,c,w,n,value)) goto bad;
     }
-    rewind(file);
-    if(!line(file,buffer,sizeof(buffer))) goto done;
-    version=!strcmp(buffer,"COTOCOA_MANIFEST 3") ? 3 :
-        (!strcmp(buffer,"COTOCOA_MANIFEST 2") ? 2 : (!strcmp(buffer,"COTOCOA_MANIFEST 1") ? 1 : 0));
-    if(!version || !line(file,buffer,sizeof(buffer)) || strlen(buffer)!=64) goto done;
-    for(int i=0;i<64;++i) if(!isxdigit((unsigned char)buffer[i]) || isupper((unsigned char)buffer[i])) goto done;
-    memcpy(p->digest,buffer,65);
-    if(version!=3) {
-        /* Preserve the committed single-connection native formats. */
-        p->program_count=2; p->connection_count=1;
-        for(int i=0;i<2;++i) {
-            ctco_program *a=&p->programs[i];
-            if(!line(file,buffer,sizeof(buffer))) goto done;
-            char *separator=strchr(buffer,' '), *end;
-            if(!separator || separator==buffer || separator-buffer>63) goto done;
-            *separator='\0'; strcpy(a->name,buffer);
-            errno=0; intmax_t ranks=strtoimax(separator+1,&end,10);
-            if(errno || end==separator+1 || *end || ranks<1 || ranks>1000000) goto done;
-            a->ranks=(int)ranks;
-            a->role=i ? CTCO_CONSUMER : CTCO_PRODUCER;
-            a->group_size=a->ranks;
-        }
-        ctco_connection *c=&p->connections[0];
-        c->producer=0; c->consumer=1; c->dtype=COTOCOA_FLOAT64; c->ndim=3;
-        if(!line(file,c->name,sizeof(c->name)) || !line(file,c->source_port,sizeof(c->source_port)) ||
-           !line(file,c->target_port,sizeof(c->target_port)) || !numbers(file,c->shape,3) ||
-           !numbers(file,c->global_shape,3) || !numbers(file,values,1) || !bound(values[0],1,4094)) goto done;
-        c->slots=(int)values[0];
-        for(int d=0;d<3;++d) if(!line(file,c->axes[d],64)) goto done;
-        if(!line(file,c->units,64) || !line(file,c->time_unit,64)) goto done;
-        if(version==2) {
-            if(!numbers(file,values,2) || !bound(values[0],1,3) || !bound(values[1],1,3)) goto done;
-            c->dtype=(int)values[0]; c->ndim=(int)values[1];
-        }
-    } else {
-        if(!line(file,buffer,sizeof(buffer))) goto done;
-        char *end;
-        errno=0; p->timeout=strtod(buffer,&end);
-        if(errno || end==buffer || *end || !isfinite(p->timeout) || p->timeout<0) goto done;
-        if(!numbers(file,values,2) || !bound(values[0],2,COTOCOA_MAX_PROGRAMS) ||
-           !bound(values[1],1,COTOCOA_MAX_CONNECTIONS)) goto done;
-        p->program_count=(int)values[0]; p->connection_count=(int)values[1];
-        for(int i=0;i<p->program_count;++i) {
-            ctco_program *a=&p->programs[i];
-            if(!line(file,a->name,64) || !numbers(file,values,3) || !bound(values[0],0,2) ||
-               !bound(values[1],1,1000000) || !bound(values[2],1,1000000)) goto done;
-            a->role=(int)values[0]; a->ranks=(int)values[1]; a->group_size=(int)values[2];
-        }
-        for(int i=0;i<p->connection_count;++i) {
-            ctco_connection *c=&p->connections[i];
-            if(!line(file,c->name,64) || !numbers(file,values,2) ||
-               !bound(values[0],0,p->program_count-1) || !bound(values[1],0,p->program_count-1)) goto done;
-            c->producer=(int)values[0]; c->consumer=(int)values[1];
-            if(!line(file,c->source_port,64) || !line(file,c->target_port,64) || !numbers(file,values,6)) goto done;
-            if(!bound(values[0],1,3) || !bound(values[1],1,3) || !bound(values[2],1,4094) ||
-               !bound(values[3],0,1) || !bound(values[4],0,1) || !bound(values[5],0,1)) goto done;
-            c->dtype=(int)values[0]; c->ndim=(int)values[1]; c->slots=(int)values[2];
-            c->kind=(int)values[3]; c->delivery=(int)values[4]; c->mode=(int)values[5];
-            if(!numbers(file,c->shape,3) || !numbers(file,c->global_shape,3)) goto done;
-            for(int d=0;d<3;++d) if(!line(file,c->axes[d],64)) goto done;
-            if(!line(file,c->units,64) || !line(file,c->time_unit,64)) goto done;
-        }
+    if(!number) goto bad;
+    number=0; reason=p->connection_count ? validate(p) : "no connection";
+    if(!reason) return COTOCOA_OK;
+bad:
+    if(error) {
+        error->code=COTOCOA_INVALID;
+        if(number) snprintf(error->message,sizeof(error->message),"plan line %d: %s",number,reason);
+        else snprintf(error->message,sizeof(error->message),"plan: %s",reason);
     }
-    ok=fgetc(file)==EOF && validate(p);
-done:
-    fclose(file);
-    return ok ? COTOCOA_OK : fail(error,"invalid or unsupported native manifest",path);
+    ctco_plan_free(p); return COTOCOA_INVALID;
 }

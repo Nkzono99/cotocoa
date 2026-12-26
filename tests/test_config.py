@@ -5,17 +5,15 @@ import sys
 import pytest
 import yaml
 
-from cotocoa.config import ConfigError, load_config
+from cotocoa.config import ConfigError, commands, load_config
 
 
 @pytest.fixture
 def config():
-    return {"schema": 1, "programs": {
+    return {"programs": {
         "producer": {"command": ["/bin/true"], "ranks": 2},
         "consumer": {"command": ["/bin/true"], "ranks": 2}},
-        "connections": [{"name": "potential", "from": "producer.field", "to": "consumer.field",
-                         "dtype": "float64", "shape": [3, 5, 7], "global_shape": [6, 5, 7],
-                         "axes": ["x", "y", "z"], "units": "V", "time_unit": "s", "buffer_slots": 2}]}
+        "connections": [{"from": "producer.field", "to": "consumer.field"}]}
 
 
 def write(tmp_path, config):
@@ -24,43 +22,85 @@ def write(tmp_path, config):
     return path
 
 
-def test_plan_and_manifest(tmp_path, config):
+def test_smallest_configuration(tmp_path, config):
     plan = load_config(write(tmp_path, config))
-    assert plan.ranks == 5
-    assert plan.producer_buffer_bytes == 3360
-    assert plan.manifest().splitlines()[0] == "COTOCOA_MANIFEST 3"
-    assert len(plan.manifest().splitlines()[1]) == 64
-    assert plan.manifest() == load_config(plan.config).manifest()
+    assert plan.ranks == 4
+    assert plan.producers == ("producer",) and plan.consumers == ("consumer",)
+    assert plan.text() == ("COTOCOA_PLAN 1\ntimeout 0.0\nprogram producer 2\nprogram consumer 2\n"
+                           "connection field\nfrom producer field\nto consumer field\nslots 2\n")
+    assert commands(plan) == [(2, ["/bin/true"]), (2, ["/bin/true"])]
+    assert load_config(config).text() == plan.text()
+
+
+def test_extraction_becomes_plan_lines(config):
+    config["connections"][0].update({
+        "name": "slice", "delivery": "latest", "every": 100, "start": -5, "stop": 10**12, "dtype": "float32",
+        "selection": {"x": [0, 128], "y": [0, 128, 2], "z": 64}, "reduce": {"op": "max", "over": ["y"]},
+        "units": "arbitrary units", "axes": ["x"],
+        "trigger": {"field": "rho", "reduce": "mean", "below": 1e-30, "selection": {"x": -1}}})
+    assert load_config(config).text().split("connection ")[1].splitlines() == [
+        "slice", "from producer field", "to consumer field", "latest", "slots 2", "axes x", "units arbitrary units",
+        "every 100", "start -5", "stop 1000000000000", "dtype float32", "select x 0 128", "select y 0 128 2", "select z 64",
+        "reduce max y", "trigger rho mean below 1e-30", "trigger_select x -1"]
+
+
+def test_line_and_points(config):
+    c = config["connections"][0]
+    c["line"] = {"from": [0, 0, 5], "to": [4, 2, 5], "count": 3}
+    assert "point 0.0 0.0 5.0\npoint 2.0 1.0 5.0\npoint 4.0 2.0 5.0\n" in load_config(config).text()
+    c["points"] = [[1, 2, 3]]
+    with pytest.raises(ConfigError, match="either points or line"):
+        load_config(config)
 
 
 @pytest.mark.parametrize("key,value", [
-    ("delivery", "newest"), ("dtype", "float16"), ("buffer_slots", 4095),
-    ("buffer_slots", True), ("shape", [0, 5, 7]), ("shape", [3, 5]),
-    ("shape", [2**40, 5, 7]), ("axes", ["x", "x", "z"]),
-    ("units", "V\ninjected"), ("global_shape", [2, 5, 7]),
-    ("from", "missing.field"), ("to", "producer.field"), ("typo", 1),
+    ("delivery", "newest"), ("dtype", "float16"), ("buffer_slots", 4095), ("buffer_slots", True), ("every", 0),
+    ("axes", ["x", "x", "z"]), ("units", "V\ninjected"), ("from", "missing.field"), ("to", "producer.field"),
+    ("typo", 1), ("selection", {"x": [1]}), ("selection", {"x": [1, 2, 0]}), ("selection", {"x": True}),
+    ("selection", {"x y": 1}), ("selection", {"x": float("nan")}), ("selection", [1, 2]), ("reduce", "median"),
+    ("points", [[1, 2], [1]]), ("points", []), ("line", {"from": [0], "to": [1], "count": 1}), ("columns", ["x", "x"]),
+    ("trigger", {"field": "phi", "reduce": "max"}), ("trigger", {"field": "phi", "reduce": "max", "above": 1, "below": 2}),
 ])
-def test_invalid_contract_rejected(tmp_path, config, key, value):
+def test_invalid_connection_rejected(config, key, value):
     config["connections"][0][key] = value
     with pytest.raises(ConfigError):
-        load_config(write(tmp_path, config))
+        load_config(config)
+
+
+@pytest.mark.parametrize("key", ["shape", "global_shape", "mode", "distribution"])
+def test_settings_of_schema_1_are_explained(config, key):
+    config["connections"][0][key] = [3]
+    with pytest.raises(ConfigError, match=f"{key} no longer exists.*remove it"):
+        load_config(config)
+    with pytest.raises(ConfigError, match="expected 2"):
+        load_config(dict(config, schema=1))
 
 
 def test_duplicate_settings_rejected(tmp_path):
     path = tmp_path / "duplicate.yaml"
-    path.write_text("schema: 1\nschema: 1\n")
+    path.write_text("schema: 2\nschema: 2\n")
     with pytest.raises(ConfigError, match="duplicate"):
         load_config(path)
 
 
-def test_missing_executable_and_fanout(tmp_path, config):
-    original = copy.deepcopy(config)
-    config["programs"]["producer"]["command"] = ["./missing"]
-    with pytest.raises(ConfigError, match="executable"):
-        load_config(write(tmp_path, config))
-    original["connections"] *= 2
+def test_only_run_needs_commands(tmp_path, config):
+    config["programs"]["producer"] = None
+    plan = load_config(write(tmp_path, config))
+    assert plan.ranks is None and "program producer\n" in plan.text()
+    with pytest.raises(ConfigError, match="needs command and ranks"):
+        commands(plan)
+    config["programs"]["producer"] = {"command": ["./missing"], "ranks": 1}
+    with pytest.raises(ConfigError, match="not executable"):
+        commands(load_config(write(tmp_path, config)))
+
+
+def test_names_are_made_unique(config):
+    config["connections"] *= 2
+    config["connections"].append({"from": "producer.other", "to": "consumer.field"})
+    assert [c["name"] for c in load_config(config).connections] == ["field", "field_2", "field_3"]
+    config["connections"] = [{**c, "name": "same"} for c in config["connections"]]
     with pytest.raises(ConfigError, match="duplicate connection"):
-        load_config(write(tmp_path, original))
+        load_config(config)
 
 
 def test_import_and_check_do_not_initialize_mpi(tmp_path, config):
@@ -72,77 +112,36 @@ def test_import_and_check_do_not_initialize_mpi(tmp_path, config):
     assert result.returncode == 0, result.stderr
 
 
-def test_plan_writes_manifest(tmp_path, config):
+def test_plan_writes_the_text(tmp_path, config):
     from cotocoa.cli import main
+    output = tmp_path / "cotocoa.plan"
     path = write(tmp_path, config)
-    out = tmp_path / "compiled.manifest"
-    assert main(["plan", str(path), "--output", str(out)]) == 0
-    assert out.read_text() == load_config(path).manifest()
+    assert main(["plan", str(path), "--output", str(output)]) == 0
+    assert output.read_text() == load_config(path).text()
 
 
-def test_executable_symlink_preserves_virtual_environment(tmp_path, config):
-    executable = tmp_path / "python"
-    executable.symlink_to(sys.executable)
-    config["programs"]["producer"]["command"] = ["./python", "analysis.py"]
-    plan = load_config(write(tmp_path, config))
-    assert plan.programs["producer"]["command"][0] == str(executable)
-    assert plan.programs["producer"]["command"][0] != str(executable.resolve())
+def test_fanout_and_roles(config):
+    config["programs"]["other"] = {"command": ["/bin/true"], "ranks": 1}
+    config["connections"].append({"from": "producer.field", "to": "other.field"})
+    plan = load_config(config)
+    assert plan.consumers == ("consumer", "other") and plan.ranks == 5
+    config["connections"].append({"from": "other.back", "to": "producer.back"})
+    with pytest.raises(ConfigError, match="both send and receive"):
+        load_config(config)
+    config["connections"] = config["connections"][:1]
+    with pytest.raises(ConfigError, match="without a connection"):
+        load_config(config)
 
 
-@pytest.mark.parametrize('dtype,unit,code', [('float64',8,1),('float32',4,2),('int32',4,3)])
-@pytest.mark.parametrize('ndim', [1,2,3])
-def test_supported_array_schema(tmp_path, config, dtype, unit, code, ndim):
-    c = config['connections'][0]
-    c['dtype'] = dtype
-    c['shape'] = [3,5,7][:ndim]
-    c['global_shape'] = [6,5,7][:ndim]
-    c['axes'] = ['x','y','z'][:ndim]
-    plan = load_config(write(tmp_path,config))
-    assert plan.snapshot_bytes == [3,15,105][ndim-1]*unit
-    assert f'{code} {ndim} 2 0 0 0' in plan.manifest().splitlines()
-
-
-def test_fanout_and_multiple_ports(tmp_path,config):
-    config['programs']['other']={'command':['/bin/true'],'ranks':1}
-    c=copy.deepcopy(config['connections'][0])
-    c['name']='second_destination'
-    c['to']='other.field'
-    config['connections'].append(c)
-    plan=load_config(write(tmp_path,config))
-    assert plan.producers==('producer',)
-    assert plan.consumers==('consumer','other')
-    assert plan.ranks==6
-    assert plan.queue_capacity==8
-    assert plan.producer_buffer_bytes==6720
-
-
-def test_task_groups_and_role_validation(tmp_path,config):
-    c=config['connections'][0]
-    c['kind']='task'
-    config['programs']['consumer']['group_size']=1
-    plan=load_config(write(tmp_path,config))
-    assert plan.programs['consumer']['group_size']==1
-    c['kind']='stream'
-    with pytest.raises(ConfigError,match='worker groups'):
-        load_config(write(tmp_path,config))
-
-
-def test_ambiguous_fanout_and_cycles(tmp_path,config):
-    second=copy.deepcopy(config['connections'][0])
-    second['name']='second'
-    second['kind']='task'
-    second['to']='consumer.other'
-    config['connections'].append(second)
-    with pytest.raises(ConfigError,match='fan-out'):
-        load_config(write(tmp_path,config))
-    second.update({'from':'consumer.other','to':'producer.field','kind':'stream'})
-    with pytest.raises(ConfigError,match='roles|cycles'):
-        load_config(write(tmp_path,config))
-
-
-def test_rank_encoding_limit_and_borrow_memory(tmp_path,config):
-    config['connections'][0]['mode']='borrow'
-    assert load_config(write(tmp_path,config)).producer_buffer_bytes==0
-    config['programs']['producer']['ranks']=524289
-    with pytest.raises(ConfigError,match='encoding limit'):
-        load_config(write(tmp_path,config))
+def test_task_groups(config):
+    c = config["connections"][0]
+    c["kind"] = "task"
+    config["programs"]["consumer"]["group_size"] = 1
+    assert "program consumer 2 1\n" in load_config(config).text()
+    with pytest.raises(ConfigError, match="as it was submitted"):
+        load_config(dict(config, connections=[dict(c, every=2)]))
+    with pytest.raises(ConfigError, match="one destination"):
+        load_config(dict(config, connections=[c, copy.deepcopy(c)]))
+    c["kind"] = "stream"
+    with pytest.raises(ConfigError, match="several groups"):
+        load_config(config)
