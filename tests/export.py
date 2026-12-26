@@ -46,6 +46,8 @@ with Context(name) as ctx:
                 (np.testing.assert_allclose if 'sum' in m.port or m.port in ('mean_z', 'points', 'line') else np.testing.assert_array_equal)(
                     m.array, expected, err_msg=f'{m.port} step {m.step}')
                 assert m.axes == axes and m.time == m.step*0.5 and m.source_rank == -1 and m.sequence == len(seen[m.port])+1
+                reduce = settings.get('reduce')
+                assert m.source_port == port and m.reduce == (reduce['op'] if isinstance(reduce, dict) else reduce)
                 if port == 'particles':
                     assert m.form == 'rows' and m.columns == tuple(settings.get('columns', cases.COLUMNS))
                     assert np.array_equal(m.column('x'), expected[:, m.columns.index('x')]) if 'x' in m.columns else True

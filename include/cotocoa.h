@@ -60,6 +60,7 @@ typedef struct {
     int form, grid_ndim, column_count;
     int64_t grid_shape[3];
     char grid_axes[3][64];
+    char source_port[64], reduce[64];    /* reduce: min, max, sum, mean, or empty */
 } cotocoa_metadata;
 
 /* The part of a global grid that the calling rank owns. The parts of all ranks of

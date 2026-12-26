@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ctypes as C
 import operator
+import traceback
 
 from ._native import Column, Error, Grid, Metadata, Options, RowFilter, View, library
 
@@ -74,6 +75,7 @@ class Context:
 
     def __exit__(self, exc_type, exc, tb):
         if exc_type:
+            traceback.print_exception(exc_type, exc, tb)
             self._abort(f"program {self.name} failed: {exc_type.__name__}: {exc}")
         self.close()
 
@@ -252,7 +254,8 @@ class Message:
         self.units, self.time_unit = meta.units.decode(), meta.time_unit.decode()
         self.kind = 'task' if meta.kind else 'stream'
         self.name, self.port, self.source = meta.name.decode(), meta.port.decode(), meta.source.decode()
-        self.source_count = meta.source_count
+        self.source_port, self.source_count = meta.source_port.decode(), meta.source_count
+        self.reduce = meta.reduce.decode() or None
         self.delivery = 'latest' if meta.delivery else 'all'
         self.form = ('array', 'grid', 'rows')[meta.form]
         self.grid_shape = tuple(meta.grid_shape)[:meta.grid_ndim]
@@ -287,6 +290,7 @@ class Message:
 
     def __exit__(self, exc_type, exc, tb):
         if exc_type:
+            traceback.print_exception(exc_type, exc, tb)
             self._context._abort(f"processing {self.step=} failed: {exc_type.__name__}: {exc}")
         self.complete()
 

@@ -88,7 +88,7 @@ def coupling():
             couple('coupling-mpi-of-the-program', pair('coupling', source, target), [connection], {'COTOCOA_TEST_BORROWED': '1'})
         if (source, target) == ('c', 'python'):
             couple('coupling-exception', pair('coupling', source, target), [connection], {'COTOCOA_TEST_FAIL': '1'},
-                   failure='injected consumer failure')
+                   failure='raise RuntimeError("injected consumer failure")')  # the traceback
     couple('shapes', pair('shapes', 'python', 'python'), [link(), link('text')])
 
 

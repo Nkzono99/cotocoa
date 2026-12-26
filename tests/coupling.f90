@@ -53,6 +53,7 @@ program coupling
       call require(message%has_time() .and. message%time() == message%step()*0.01_c_double, 'time')
       call require(message%units() == 'V' .and. message%time_unit() == 's', 'units')
       call require(all(message%axes() == ['x','y','z']), 'axes')
+      call require(message%source_port() == 'field' .and. message%reduce() == '', 'source port')
       do k=1,7
         do j=1,5
           do i=1,3

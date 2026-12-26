@@ -116,6 +116,8 @@ void cotocoa_abort(cotocoa_context *ctx,const cotocoa_error *error)
     int initialized=0,finalized=0,rank=-1;
     MPI_Initialized(&initialized); MPI_Finalized(&finalized);
     if(initialized && !finalized) MPI_Comm_rank(MPI_COMM_WORLD,&rank);
+    /* Where every rank finds the same error, the first one ends the job before the others repeat it. */
+    if(ctx && ctx->rank>0) { struct timespec pause={0,500000000}; nanosleep(&pause,NULL); }
     fprintf(stderr,"cotocoa: rank=%d program=%s: %s\n",rank,program_name(ctx),error ? error->message : "unrecoverable error");
     fflush(stderr);
     if(initialized && !finalized) {
@@ -621,6 +623,9 @@ static int receive_impl(cotocoa_context *ctx,const char *name,int kind,cotocoa_m
         if(c->axes[d][0]) memcpy(m->axes[d],c->axes[d],64); else snprintf(m->axes[d],64,"axis_%d",d);
     strcpy(m->units,c->units[0] ? c->units : "1"); strcpy(m->time_unit,c->time_unit[0] ? c->time_unit : "1");
     memcpy(m->name,c->name,64); memcpy(m->port,c->target_port,64); memcpy(m->source,a->name,64);
+    memcpy(m->source_port,c->source_port,64);
+    static const char *const reductions[]={"","min","max","sum","mean"};
+    strcpy(m->reduce,reductions[c->extract.reduce]);
     if(n.form==COTOCOA_ARRAY) {
         message->data=malloc((size_t)n.elements*ctco_itemsize(n.dtype));
         if(!message->data) ctco_fatal(ctx,"cannot allocate %lld elements for %s",(long long)n.elements,c->name);

@@ -40,6 +40,7 @@ module cotocoa
     integer(c_int) :: delivery, form, grid_ndim, column_count
     integer(c_int64_t) :: grid_shape(3)
     character(c_char) :: grid_axes(64, 3)
+    character(c_char) :: source_port(64), reduce(64)
   end type
 
   type, bind(c) :: c_grid
@@ -165,6 +166,8 @@ module cotocoa
     procedure :: name => message_name
     procedure :: port => message_port
     procedure :: source => message_source
+    procedure :: source_port => message_source_port
+    procedure :: reduce => message_reduce
     procedure :: source_count => message_source_count
     procedure :: delivery => message_delivery
     procedure :: form => message_form
@@ -1003,6 +1006,17 @@ contains
     class(ctca_message), intent(in) :: self
     character(len=64) :: value
     value=label(self%meta%source)
+  end function
+  function message_source_port(self) result(value)
+    class(ctca_message), intent(in) :: self
+    character(len=64) :: value
+    value=label(self%meta%source_port)
+  end function
+  !> min, max, sum or mean; blank if the frame was not reduced.
+  function message_reduce(self) result(value)
+    class(ctca_message), intent(in) :: self
+    character(len=64) :: value
+    value=label(self%meta%reduce)
   end function
   function message_delivery(self) result(value)
     class(ctca_message), intent(in) :: self

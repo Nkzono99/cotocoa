@@ -31,7 +31,8 @@ class Metadata(C.Structure):
                 ("name", C.c_char * 64), ("port", C.c_char * 64), ("source", C.c_char * 64),
                 ("delivery", C.c_int), ("form", C.c_int), ("grid_ndim", C.c_int),
                 ("column_count", C.c_int), ("grid_shape", C.c_int64 * 3),
-                ("grid_axes", (C.c_char * 64) * 3)]
+                ("grid_axes", (C.c_char * 64) * 3),
+                ("source_port", C.c_char * 64), ("reduce", C.c_char * 64)]
 
 
 class Grid(C.Structure):
