@@ -1,6 +1,7 @@
 /* For programs that decide before MPI_Init what a process of the job shall be. */
 #define _POSIX_C_SOURCE 200809L
 #include "cotocoa_internal.h"
+#ifndef COTOCOA_WITHOUT_MPI
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -14,36 +15,6 @@
 #endif
 #include <unistd.h>
 
-static int from_launcher(const char *const *names)
-{
-    for(;*names;++names) {
-        const char *text=getenv(*names); char *end; long v;
-        if(text && *text && (v=strtol(text,&end,10),!*end) && v>=0) return (int)v;
-    }
-    return -1;
-}
-/* The variables of the process manager come before those of Slurm, which mpiexec
- * inside a batch job inherits from its own step. */
-int cotocoa_launch_rank(void)
-{
-    static const char *const names[]={"PMI_RANK","OMPI_COMM_WORLD_RANK","MV2_COMM_WORLD_RANK","PMIX_RANK","SLURM_PROCID",NULL};
-    return from_launcher(names);
-}
-/* Every process of the job comes here with the same message, and the end of the first may end the others: all of them
- * have to leave time for rank 0, which writes at once. It may be missing here, where it is another program. */
-void cotocoa_export_stop(const cotocoa_error *error)
-{
-    fflush(NULL);
-    if(cotocoa_launch_rank()>0) sleep(2);
-    fprintf(stderr,"%s\n",error ? error->message : "[export]: unknown error");
-    exit(EXIT_FAILURE);
-}
-#ifndef COTOCOA_WITHOUT_MPI
-int cotocoa_launch_size(void)
-{
-    static const char *const names[]={"PMI_SIZE","OMPI_COMM_WORLD_SIZE","MV2_COMM_WORLD_SIZE","PMIX_SIZE","SLURM_STEP_NUM_TASKS","SLURM_NTASKS",NULL};
-    return from_launcher(names);
-}
 /* A launched program tells the process that waits for it when it opens and closes its context. */
 static const char LAUNCHER[]="COTOCOA_LAUNCH_FD";
 void ctco_tell_launcher(char event)

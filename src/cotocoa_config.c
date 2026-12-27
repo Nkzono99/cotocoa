@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 enum { MAX_RANKS=1000000 };
 
@@ -430,4 +431,36 @@ void cotocoa_export_release(cotocoa_export *x)
     for(int i=0;x && i<x->program_count;++i) free(x->programs[i].command);
     if(x) free(x->plan);
     free(x);
+}
+
+/* ---- the job before MPI_Init ------------------------------------------------ */
+
+static int from_launcher(const char *const *names)
+{
+    for(;*names;++names) {
+        const char *text=getenv(*names); char *end; long v;
+        if(text && *text && (v=strtol(text,&end,10),!*end) && v>=0) return (int)v;
+    }
+    return -1;
+}
+/* The variables of the process manager come before those of Slurm, which mpiexec
+ * inside a batch job inherits from its own step. */
+int cotocoa_launch_rank(void)
+{
+    static const char *const names[]={"PMI_RANK","OMPI_COMM_WORLD_RANK","MV2_COMM_WORLD_RANK","PMIX_RANK","SLURM_PROCID",NULL};
+    return from_launcher(names);
+}
+int cotocoa_launch_size(void)
+{
+    static const char *const names[]={"PMI_SIZE","OMPI_COMM_WORLD_SIZE","MV2_COMM_WORLD_SIZE","PMIX_SIZE","SLURM_STEP_NUM_TASKS","SLURM_NTASKS",NULL};
+    return from_launcher(names);
+}
+/* Every process of the job comes here with the same message, and the end of the first may end the others: all of them
+ * have to leave time for rank 0, which writes at once. It may be missing here, where it is another program. */
+void cotocoa_export_stop(const cotocoa_error *error)
+{
+    fflush(NULL);
+    if(cotocoa_launch_rank()>0) sleep(2);
+    fprintf(stderr,"%s\n",error ? error->message : "[export]: unknown error");
+    exit(EXIT_FAILURE);
 }
