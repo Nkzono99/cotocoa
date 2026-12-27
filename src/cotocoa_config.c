@@ -105,7 +105,14 @@ static value *json(reader *r)
     if(*r->at=='"') { ++r->at; v->type=STRING; if(!(v->text=string(r))) goto bad; return v; }
     if((n=number(r->at))) {
         v->type=NUMBER; v->text=malloc(n+1); if(!v->text) { r->no_memory=1; goto bad; }
-        memcpy(v->text,r->at,n); v->text[n]='\0'; r->at+=n; return v;
+        memcpy(v->text,r->at,n); v->text[n]='\0'; r->at+=n;
+        double whole=strtod(v->text,NULL);      /* 10.0 and 1e1 are 10 */
+        if(strpbrk(v->text,".eE") && fabs(whole)<1e15 && whole==floor(whole)) {
+            char shorter[24]; int m=snprintf(shorter,sizeof(shorter),"%.0f",whole);
+            if((size_t)m<=n) strcpy(v->text,shorter);
+            else { free(v->text); if(!(v->text=strdup(shorter))) { r->no_memory=1; goto bad; } }
+        }
+        return v;
     }
     static const char *const others[]={"null","true","false"};
     for(int i=0;i<3;++i) if(!strncmp(r->at,others[i],strlen(others[i]))) { r->at+=strlen(others[i]); return v; }
@@ -151,32 +158,36 @@ static const value *find(const value *table,const char *key)
 static int only(plan *p,const value *table,const char *part,const char *known)
 {
     for(const value *v=table->first;v;v=v->next) {
-        const char *at=known; size_t n=strlen(v->key);
+        const char *at=known; size_t n=strchr(v->key,' ') ? 0 : strlen(v->key);
         while(n && (at=strstr(at,v->key)) && !((at==known || at[-1]==' ') && (at[n]==' ' || !at[n]))) at+=n;
         if(!n || !at) return refuse(p,"%sunknown key %s (known: %s)",part,v->key,known);
     }
     return 1;
 }
-/* A string without blanks or a number. */
-static int word(plan *p,const value *v,const char *key)
+/* A NUMBER, or a STRING without blanks. */
+static int word(plan *p,const value *v,const char *key,int type)
 {
-    if(v->type!=STRING && v->type!=NUMBER) return refuse(p,"%s must be a number or a string",key);
+    if(v->type!=type) return refuse(p,"%s must be a %s",key,type==NUMBER ? "number" : "string");
     if(!*v->text) return refuse(p,"%s must not be empty",key);
     for(const char *c=v->text;*c;++c) if((unsigned char)*c<=' ') return refuse(p,"%s must not contain blanks",key);
     add(p," %s",v->text); return 1;
 }
-/* KEYWORD and the values of a key, one or a list, as a line; nothing if the key is absent. */
-static int words(plan *p,const value *v,const char *key)
+/* A list of them, in which no STRING is repeated. */
+static int words(plan *p,const value *v,const char *key,int type)
 {
-    if(v->type!=LIST) return word(p,v,key);
+    if(v->type!=LIST) return refuse(p,"%s must be a list",key);
     if(!v->count) return refuse(p,"%s must not be empty",key);
-    for(const value *a=v->first;a;a=a->next) if(!word(p,a,key)) return 0;
+    for(const value *a=v->first;a;a=a->next) {
+        if(!word(p,a,key,type)) return 0;
+        if(type==STRING) for(const value *b=v->first;b!=a;b=b->next) if(!strcmp(a->text,b->text)) return refuse(p,"%s has %s twice",key,a->text);
+    }
     return 1;
 }
-static int line(plan *p,const value *table,const char *key,const char *keyword)
+/* KEYWORD and the value of a key as a line, nothing if the key is absent. type: NUMBER, STRING, or LIST of strings. */
+static int line(plan *p,const value *table,const char *key,const char *keyword,int type)
 {
     const value *v=find(table,key); if(!v) return 1;
-    add(p,"%s",keyword); if(!words(p,v,key)) return 0;
+    add(p,"%s",keyword); if(!(type==LIST ? words(p,v,key,STRING) : word(p,v,key,type))) return 0;
     add(p,"\n"); return 1;
 }
 /* A text as one line, such as a condition or a label; an indented condition of several lines has to fit into one. */
@@ -210,7 +221,7 @@ static int read_points(plan *p,const value *c)
         if(points->type!=LIST || points->count<1 || points->count>COTOCOA_MAX_POINTS) return refuse(p,"points lists 1 to %d positions, such as [[16, 16, 32]]",COTOCOA_MAX_POINTS);
         for(const value *a=points->first;a;a=a->next) {
             double unused[3]; if(!position(a,unused)) return refuse(p,"points lists positions, such as [[16, 16, 32]]");
-            add(p,"point"); words(p,a,"points"); add(p,"\n");
+            add(p,"point"); words(p,a,"points",NUMBER); add(p,"\n");
         }
     }
     if(!between) return 1;
@@ -236,8 +247,9 @@ static int read_selection(plan *p,const value *v)
     if(v->type==STRING) { phrase(p,"where",v->text); return 1; }
     if(v->type!=TABLE) return refuse(p,"selection maps axes or columns to a value, [low, high] or [low, high, stride], or is a condition");
     for(const value *a=v->first;a;a=a->next) {
+        if(!ctco_is_name(a->key)) return refuse(p,"selection.%.70s is not the name of an axis or a column",a->key);
         if(a->type==LIST ? a->count<2 || a->count>3 : a->type!=NUMBER) return refuse(p,"selection.%s is a value, [low, high] or [low, high, stride]",a->key);
-        add(p,"select %s",a->key); if(!words(p,a,"selection")) return 0;
+        add(p,"select %s",a->key); if(!(a->type==LIST ? words : word)(p,a,"selection",NUMBER)) return 0;
         add(p,"\n");
     }
     return 1;
@@ -249,7 +261,7 @@ static int read_reduce(plan *p,const value *v)
     const value *op=v,*over=NULL;
     if(v->type==TABLE) { if(!only(p,v,"reduce: ","op over")) return 0; op=find(v,"op"); over=find(v,"over"); }
     if(!op || op->type!=STRING) return refuse(p,"reduce needs op: min, max, sum or mean");
-    add(p,"reduce"); if(!word(p,op,"reduce") || (over && !words(p,over,"reduce.over"))) return 0;
+    add(p,"reduce"); if(!word(p,op,"reduce",STRING) || (over && !words(p,over,"reduce.over",STRING))) return 0;
     add(p,"\n"); return 1;
 }
 static int name_taken(const plan *p,const char *name)
@@ -264,25 +276,26 @@ static int read_connection(plan *p,const value *c,int number)
     if(!only(p,c,"","name from to every start stop selection reduce points line columns sample dtype trigger delivery buffer_slots units time_unit")) return 0;
     const value *source=find(c,"from"),*target=find(c,"to"),*v;
     if(!source || source->type!=STRING || !target || target->type!=STRING) return refuse(p,"needs from (a quantity) and to (program.port)");
-    const char *from=source->text,*to=target->text,*port=strchr(to,'.'); size_t n=strlen(p->program),program=port ? (size_t)(port-to) : 0;
+    const char *from=source->text,*to=target->text,*port=strchr(to,'.'); size_t n=strlen(p->program),program=port ? (size_t)(port++-to) : 0;
     snprintf(p->where,sizeof(p->where),"[export] connection %d (%.90s -> %.90s)",number,from,to);
     if(!strncmp(from,p->program,n) && from[n]=='.') from+=n+1;
-    if(!*from || strchr(from,'.') || !program || !*++port || strchr(port,'.')) return refuse(p,"from is a quantity and to is program.port");
+    if(!ctco_is_name(from) || !program || !ctco_is_name(port)) return refuse(p,"from is a quantity and to is program.port");
     for(v=p->programs->first;v && (strlen(v->key)!=program || memcmp(v->key,to,program));v=v->next) {}
     if(!v) return refuse(p,"there is no [export.programs.%.*s]",(int)program,to);
 
     char name[80]; const value *given=find(c,"name");
-    if(given && (given->type!=STRING || !*given->text || strlen(given->text)>63 || name_taken(p,given->text)))
+    if(given && (given->type!=STRING || !ctco_is_name(given->text) || name_taken(p,given->text)))
         return refuse(p,"name must be a name of at most 63 characters that no other connection has");
     snprintf(name,sizeof(name),given ? "%s" : "%.58s",given ? given->text : port);
     for(int i=2;!given && name_taken(p,name);++i) snprintf(name,sizeof(name),"%.58s_%d",port,i);
     strcpy(p->names[p->count++],name);
 
-    phrase(p,"connection",name); add(p,"from %s %s\nto %s %s\n",p->program,from,v->key,port);
+    add(p,"connection %s\nfrom %s %s\nto %s %s\n",name,p->program,from,v->key,port);
     /* A connection with a schedule has to name a quantity that the simulation provides. */
     if(!find(c,"every")) add(p,"every 1\n");
-    static const char *const copied[][2]={{"every","every"},{"start","start"},{"stop","stop"},{"sample","sample"},{"dtype","dtype"},{"columns","columns"},{"buffer_slots","slots"}};
-    for(size_t i=0;i<sizeof(copied)/sizeof(*copied);++i) if(!line(p,c,copied[i][0],copied[i][1])) return 0;
+    static const struct { const char *key,*keyword; int type; } copied[]={{"every","every",NUMBER},{"start","start",NUMBER},{"stop","stop",NUMBER},
+        {"sample","sample",NUMBER},{"dtype","dtype",STRING},{"columns","columns",LIST},{"buffer_slots","slots",NUMBER}};
+    for(size_t i=0;i<sizeof(copied)/sizeof(*copied);++i) if(!line(p,c,copied[i].key,copied[i].keyword,copied[i].type)) return 0;
     static const char *const labels[]={"units","time_unit"};
     for(int i=0;i<2;++i) if((v=find(c,labels[i]))) {
         if(v->type!=STRING || !v->text[strspn(v->text," ")] || strlen(v->text)>63) return refuse(p,"%s must be a text of 1 to 63 bytes",labels[i]);
@@ -313,6 +326,7 @@ static int read_programs(plan *p,const value *programs,cotocoa_export *x)
     for(int i=0;i<n;++i) {
         const value *v=sorted[i]; long ranks=0;
         snprintf(p->where,sizeof(p->where),"[export.programs.%.90s]",v->key);
+        if(!ctco_is_name(v->key)) return refuse(p,"not a name: at most 63 letters, digits, _ and -, with a letter or _ first");
         if(v->type!=TABLE) return refuse(p,"must be a table");
         if(!strcmp(v->key,p->program)) return refuse(p,"%s is the simulation itself; choose another name",p->program);
         if(!only(p,v,"","command ranks")) return 0;
@@ -320,8 +334,7 @@ static int read_programs(plan *p,const value *programs,cotocoa_export *x)
         if(command && (command->type!=STRING || !command->text[strspn(command->text," \t\r\n")])) return refuse(p,"command must be a string, the command line of the program");
         if(given && !integer(given,1,MAX_RANKS,&ranks)) return refuse(p,"ranks must be an integer from 1 to %d",MAX_RANKS);
         if(command && !given) ranks=1;
-        phrase(p,"program",v->key); --p->used;
-        add(p,ranks ? " %ld\n" : "\n",ranks);
+        add(p,"program %s",v->key); add(p,ranks ? " %ld\n" : "\n",ranks);
         if(!command) continue;
         x->programs[x->program_count].ranks=(int)ranks;
         if(!(x->programs[x->program_count++].command=strdup(command->text))) p->no_memory=1;
@@ -333,7 +346,7 @@ static int read_settings(plan *p,const value *settings,cotocoa_export *x)
     strcpy(p->where,"[export]");
     if(settings->type!=TABLE) return refuse(p,"must be a table");
     if(!only(p,settings,"","programs connections timeout_seconds")) return 0;
-    add(p,"COTOCOA_PLAN 1\n"); if(!line(p,settings,"timeout_seconds","timeout")) return 0;
+    add(p,"COTOCOA_PLAN 1\n"); if(!line(p,settings,"timeout_seconds","timeout",NUMBER)) return 0;
     add(p,"program %s\n",p->program);
     if(!read_programs(p,find(settings,"programs"),x)) return 0;
     const value *connections=find(settings,"connections"); int number=0; strcpy(p->where,"[export]");

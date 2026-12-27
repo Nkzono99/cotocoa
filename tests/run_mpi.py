@@ -261,6 +261,9 @@ def launch():
     # The receivers wait for a simulation that has gone, and this launcher does not end them.
     execute('launch-export-table-stop', ['srun', '--kill-on-bad-exit=0', '-n', '6', str(BUILD/'tests/table_fortran')],
             {**env_table, 'COTOCOA_TEST_STOP': '1'}, failure='program=sim: the program ended before it closed its context', timeout=60)
+    for how in ('fork', 'handler'):
+        text = execute(f'launch-leave-{how}', ['srun', '--kill-on-bad-exit=1', '-n', '2', str(BUILD/'tests/leave_c'), how])
+        assert text.count('PASS closed') == 2 and 'cotocoa:' not in text, text
     execute('launch-no-plan', _launch_command('slurm', steps, OUTPUT, 8, 'none'), failure='no program brought a plan')
     path = OUTPUT/'launch-probe.yaml'
     plan = OUTPUT/'launch-probe-run/cotocoa.plan'

@@ -99,6 +99,8 @@ struct cotocoa_export {
 
 int ctco_fail(cotocoa_error *error, int code, const char *format, ...);
 size_t ctco_itemsize(int dtype);
+/* At most 63 letters, digits, _ and -, with a letter or _ first. */
+int ctco_is_name(const char *text);
 /* The plan is a text of lines `keyword value ...`, written by `cotocoa run` or by a
  * program that takes the connections from its own parameter file:
  *

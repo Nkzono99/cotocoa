@@ -25,6 +25,7 @@ struct cotocoa_ticket {
 };
 static int context_used;
 static cotocoa_context *guard_context;
+static pid_t opened_by;
 
 static const char *program_name(const cotocoa_context *ctx)
 {
@@ -77,12 +78,15 @@ void ctco_fatal(cotocoa_context *ctx,const char *format,...)
     va_start(args,format); vsnprintf(e.message,sizeof(e.message),format,args); va_end(args);
     cotocoa_abort(ctx,&e);
 }
-/* An error stop, say, leaves the other programs waiting for this one, and not every launcher ends them. */
+/* An error stop, say, leaves the other programs waiting for this one, and not every launcher ends them. A process that
+ * the program forked may end as it likes. */
 static void leave(void)
 {
-    int finalized; MPI_Finalized(&finalized);
-    if(guard_context && !finalized) ctco_fatal(guard_context,"the program ended before it closed its context");
+    int finalized; if(!guard_context || getpid()!=opened_by) return;
+    MPI_Finalized(&finalized); if(!finalized) ctco_fatal(guard_context,"the program ended before it closed its context");
 }
+/* Handlers run in the reverse order: before main, so that those of the program come first. They may close the context. */
+__attribute__((constructor)) static void watch(void) { atexit(leave); }
 /* An error that every rank finds, reported once. */
 static void reject(cotocoa_context *ctx,const char *format,...)
 {
@@ -282,7 +286,7 @@ int cotocoa_open(const char *name,const char *plan,cotocoa_context **out,cotocoa
         if(c->kind==CTCO_TASK && c->producer==ctx->program && !*busy &&
            !(*busy=calloc((size_t)groups_of(&p->programs[c->consumer]),sizeof(int)))) ctco_fatal(ctx,"cannot allocate workers");
     }
-    guard_context=ctx; *out=ctx; atexit(leave);
+    guard_context=ctx; opened_by=getpid(); *out=ctx;
     ctco_status(ctx,"open",NULL,1);
     return COTOCOA_OK;
 }

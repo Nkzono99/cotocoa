@@ -107,9 +107,12 @@ def test_same_as_a_configuration_file():
 
 
 def test_text_of_json():
-    settings = r'{"programs":{"viewer":{"command":"sh -c \"a\\nb\" \u00e9\ud83d\ude00"}}, "connections" : [ {"from":"phi","to":"viewer.plane","every":1e0} ] } '
-    assert "not valid: every 1e0" in refused(settings)
-    assert lines(settings.replace('1e0', '7'))[1][-1] == 'every 7'
+    settings = r'{"programs":{"viewer":{"command":"sh -c \"a\\nb\" \u00e9\ud83d\ude00"}}, "connections" : [ {"from":"phi","to":"viewer.plane","every":7} ] } '
+    assert lines(settings)[1][-1] == 'every 7'
+    for number, text in (('1e1', '10'), ('10.0', '10'), ('1.2E+3', '1200'), ('250e-1', '25')):      # as in a JSON Schema
+        assert lines(settings.replace('7', number))[1][-1] == f'every {text}'
+    for number in ('1.5', '1e-1', '1e30', '1e999', '99999999999999999999'):
+        assert f'not valid: every {number}' in refused(settings.replace('7', number))
     for text in ('', '{', '{"a" 1}', '{"a":1,}', '[1 2]', '{"a":1,"a":2}', '"a', r'"\x"', r'"\u12"', r'"\ud800x"', '01', '1.', '-', '{} x', '['*50+']'*50, 'nul'):
         assert 'not valid JSON' in refused(text), text
 
@@ -127,28 +130,40 @@ ERRORS = [
     (table(PHI, programs={'viewer': {'ranks': 1.5}}), 'ranks must be an integer from 1'),
     (table(PHI, programs={'sim': {}}), 'sim is the simulation itself'),
     (table(PHI, programs={**VIEWER, 'other': {}}), 'a program has no connection'),
+    (table(PHI, programs={**VIEWER, 'other 4': {}}), '[export.programs.other 4]: not a name'),
     (table(PHI, timeout_seconds=-1), '[export]: not valid: timeout -1'),
-    (table(PHI, timeout_seconds=[]), 'timeout_seconds must not be empty'),
+    (table(PHI, timeout_seconds='30'), 'timeout_seconds must be a number'),
     (table({'from': 'phi'}), '[export] connection 1: needs from (a quantity) and to'),
     (table({'from': 'phi', 'to': 'plane'}), 'to is program.port'),
     (table({'from': 'other.phi', 'to': 'viewer.plane'}), 'from is a quantity'),
+    (table({'from': 'phi\nselect z 3\nlatest', 'to': 'viewer.plane'}), 'from is a quantity'),
+    (table({'from': 'phi', 'to': 'viewer.plane\nprogram extra 4', 'name': 'a'}), 'to is program.port'),
     (table({'from': 'phi', 'to': 'plot.plane'}), 'there is no [export.programs.plot]'),
     (table(PHI, {**PHI, 'axes': ['x']}), '[export] connection 2: unknown key axes'),
     (table(PHI, {**PHI, 'every': 0}), '[export] connection 2 (phi -> viewer.plane): not valid: every 0'),
-    (table({**PHI, 'every': True}), 'every must be a number or a string'),
+    (table({**PHI, 'name from': 1}), 'unknown key name from'),
+    (table({**PHI, 'every': True}), 'every must be a number'),
+    (table({**PHI, 'every': '10'}), 'every must be a number'),
+    (table({**PHI, 'every': [10]}), 'every must be a number'),
     (table({**PHI, 'dtype': 'a b'}), 'dtype must not contain blanks'),
+    (table({**PHI, 'columns': 'x'}), 'columns must be a list'),
+    (table({**PHI, 'columns': []}), 'columns must not be empty'),
+    (table({**PHI, 'columns': ['x', 1]}), 'columns must be a string'),
+    (table({**PHI, 'columns': ['x', 'y', 'x']}), 'columns has x twice'),
     (table({**PHI, 'name': 'a'}, {**PHI, 'name': 'a'}), 'name must be a name of at most 63 characters that no other connection has'),
-    (table({**PHI, 'name': 'a b'}), 'not valid: connection a b'),
+    (table({**PHI, 'name': 'a b'}), 'name must be a name of at most'),
     (table({**PHI, 'delivery': 'newest'}), 'delivery is "all" or "latest"'),
     (table(PHI, {**PHI, 'delivery': 'latest', 'buffer_slots': 1}), 'connection 2 (phi -> viewer.plane): latest needs at least two slots'),
     (table({**PHI, 'start': 5, 'stop': 4}), 'stop is before start'),
     (table({**PHI, 'selection': 4}), 'selection maps axes or columns'),
     (table({**PHI, 'selection': {'z': [4]}}), 'selection.z is a value, [low, high]'),
-    (table({**PHI, 'selection': {'z': ['a', 'b']}}), 'not valid: select z a b'),
+    (table({**PHI, 'selection': {'z': ['a', 'b']}}), 'selection must be a number'),
+    (table({**PHI, 'selection': {'z 3\nselect y': 4}}), 'is not the name of an axis or a column'),
     (table({**PHI, 'selection': 'z >'}), 'not a selection such as'),
     (table({**PHI, 'selection': 'z > 1 # and x > 1'}), 'not a selection such as'),
     (table({**PHI, 'reduce': {'over': ['x']}}), 'reduce needs op'),
     (table({**PHI, 'reduce': 'median'}), 'not valid: reduce median'),
+    (table({**PHI, 'reduce': {'op': 'max', 'over': 'x'}}), 'reduce.over must be a list'),
     (table({**PHI, 'reduce': {'op': 'max', 'axes': ['x']}}), 'reduce: unknown key axes (known: op over)'),
     (table({**PHI, 'points': [1, 2]}), 'points lists positions'),
     (table({**PHI, 'points': []}), 'points lists 1 to 65536'),
@@ -208,9 +223,15 @@ def test_schema():
     """schema/export.schema.json, which the simulations share, agrees with the reader; it cannot see everything that is wrong."""
     jsonschema = pytest.importorskip('jsonschema')
     schema = json.loads((Path(__file__).resolve().parents[1]/'schema/export.schema.json').read_text())
-    validator = jsonschema.Draft202012Validator
-    validator.check_schema(schema)
-    valid = validator(schema).is_valid
+    drafts = jsonschema.Draft202012Validator, jsonschema.Draft7Validator     # that of the schema which takes $defs
+    for validator in drafts:
+        validator.check_schema(schema)
+
+    def valid(settings):
+        answers = {validator({**schema, '$schema': validator.META_SCHEMA['$schema'], '$ref': '#/$defs/export'}).is_valid(settings) for validator in drafts}
+        assert len(answers) == 1, settings
+        return answers.pop()
+
     for options, _ in OPTIONS:
         assert valid(table({**PHI, **options})), options
     for connection in export_cases.connections():

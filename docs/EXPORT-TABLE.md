@@ -190,7 +190,7 @@ MPIのないビルドも持つシミュレーションは、fpmの依存にCoToC
 [schema/export.schema.json](../schema/export.schema.json)に、`[export]` の表のJSON Schemaがあります。
 エディタの補完や、実行前の検査に使えます。
 
-自分の入力ファイルのschemaには、`$defs` を写して `#/$defs/export` を参照し、次のものを書き足します。
+自分の入力ファイルのschema（draft 7、または2020-12）には、`$defs` を写して `#/$defs/export` を参照し、次のものを書き足します。
 
 - `export_connection` の `from`：量の名前の候補
 - `export` の `properties`：固有の項目があれば、その副表

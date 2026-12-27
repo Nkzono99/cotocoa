@@ -4,7 +4,7 @@ module cotocoa_table
   use, intrinsic :: iso_c_binding
   implicit none
   private
-  public :: ctca_export, ctca_status, ctca_export_stop, c_error, set_status
+  public :: ctca_export, ctca_status, ctca_export_stop, c_error, set_status, to_c
 
   type :: ctca_status
     integer :: code = 0
@@ -75,14 +75,26 @@ contains
     type(c_ptr) :: list
     integer(c_int) :: rc
     call self%release()
-    text = transfer(settings//c_null_char, [c_null_char])
+    call to_c(settings, text)
     list = c_null_ptr
     if (present(provides)) then
-      quantities = transfer(provides//c_null_char, [c_null_char])
+      call to_c(provides, quantities)
       list = c_loc(quantities)
     end if
     rc = c_export_read(trim(program)//c_null_char, c_loc(text), list, self%handle, error)
     call set_status(rc, error, status)
+  end subroutine
+
+  !> A text for C. The temporaries of transfer may be on the stack, which a long table exceeds.
+  subroutine to_c(text, characters)
+    character(len=*), intent(in) :: text
+    character(kind=c_char), allocatable, target, intent(out) :: characters(:)
+    integer :: i
+    allocate (characters(len(text) + 1))
+    do i = 1, len(text)
+      characters(i) = text(i:i)
+    end do
+    characters(len(text) + 1) = c_null_char
   end subroutine
 
   !> Whether a table has been read.

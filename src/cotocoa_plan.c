@@ -28,7 +28,7 @@ size_t ctco_itemsize(int dtype)
         (dtype==COTOCOA_FLOAT32 || dtype==COTOCOA_INT32 ? 4 : 0);
 }
 
-static int name(const char *text)
+int ctco_is_name(const char *text)
 {
     if(!*text || strlen(text)>63) return 0;
     for(size_t i=0;text[i];++i) {
@@ -39,7 +39,7 @@ static int name(const char *text)
     return 1;
 }
 static int copy_name(char *out,const char *text)
-{ if(!name(text)) return 0; strcpy(out,text); return 1; }
+{ if(!ctco_is_name(text)) return 0; strcpy(out,text); return 1; }
 static int integer(const char *text,int64_t low,int64_t high,int64_t *out)
 {
     char *end; errno=0; long long v=strtoll(text,&end,10);
@@ -106,7 +106,7 @@ static int number(reader *r,char *out)
 static int identifier(reader *r,char *out)
 {
     skip_blanks(r); size_t n=0; while(in_name(r->at[n])) ++n;
-    return take(r,n,out) && name(out) && strcmp(out,"and") && strcmp(out,"or") && strcmp(out,"not");
+    return take(r,n,out) && ctco_is_name(out) && strcmp(out,"and") && strcmp(out,"or") && strcmp(out,"not");
 }
 static int comparator(reader *r)
 {

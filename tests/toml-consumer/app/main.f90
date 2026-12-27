@@ -35,11 +35,15 @@ program toml_consumer
   call read('export = 1|')
   call refuse('must be a table')
   call read(program_table//phi//'every = true|')
-  call refuse('every must be a number or a string')
+  call refuse('every must be a number')
   call read(program_table//phi//phi//'every = 0|')
   call refuse('[export] connection 2 (phi -> viewer.plane): not valid: every 0')
   call read(program_table//phi//'reduce = {op = "max", over = ["w"]}|')
   call refuse("cannot reduce over 'w'; the grid has x, y, z")
+  call read(program_table//phi//'points = ['//repeat('[1.5, 2, 3],', 65536)//']|')
+  call check('as many points as there may be', status%code == 0 .and. &
+             len(table%plan()) == len(start//'every 1|') + 65536*len('point 1.5000000000000000E+000 2 3|'))
+  call read(program_table//phi//'reduce = {op = "max", over = ["w"]}|')
   call check('left for the message', document%has_key('export') .and. .not. table%given())
   print '(a)', 'PASS'
 

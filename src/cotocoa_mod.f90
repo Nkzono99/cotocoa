@@ -1,6 +1,6 @@
 module cotocoa
   use, intrinsic :: iso_c_binding
-  use cotocoa_table, only: c_error, ctca_export, ctca_export_stop, ctca_status, set_status
+  use cotocoa_table, only: c_error, ctca_export, ctca_export_stop, ctca_status, set_status, to_c
   implicit none
   private
   public :: ctca_context, ctca_message, ctca_status, ctca_ticket, ctca_assembler
@@ -550,7 +550,7 @@ contains
     integer(c_int) :: rc
     text = c_null_ptr
     if (present(plan)) then
-      buffer = transfer(plan//c_null_char, [c_null_char])
+      call to_c(plan, buffer)
       text = c_loc(buffer)
     end if
     if (c_associated(self%handle)) then
