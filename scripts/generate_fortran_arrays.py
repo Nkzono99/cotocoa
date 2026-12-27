@@ -125,7 +125,10 @@ def copy(suffix, declaration, dtype, rank):
     integer(c_int) :: rc
     rc = c_get_view(self%handle, view, error)
     if (rc == 0) then
-      if (view%ndim /= {rank} .or. view%dtype /= {dtype}) then
+      if (.not. c_associated(view%data)) then
+        call local_error(error, 'copy_to: the message asks for a value and has no data')
+        rc = error%code
+      else if (view%ndim /= {rank} .or. view%dtype /= {dtype}) then
         call local_error(error, 'copy_to: destination type or rank differs from the message')
         rc = error%code
       else

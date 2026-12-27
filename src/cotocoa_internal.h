@@ -34,6 +34,7 @@ struct cotocoa_question {
 };
 typedef struct ctco_input ctco_input;
 typedef struct ctco_reply ctco_reply;
+typedef struct ctco_early ctco_early;
 
 /* How the producer extracts the frames of a connection, as its consumer knows it. */
 typedef struct ctco_origin ctco_origin;
@@ -114,7 +115,8 @@ struct cotocoa_context {
     struct ctco_exports *exports;
     char *spare; size_t spare_bytes;        /* for the next value that comes */
     ctco_reply *replies;                    /* on their way */
-    int inputs_checked; char input_ports[384];  /* names given to define_input */
+    ctco_early *early;                      /* values for steps that this rank has not come to */
+    int inputs_checked; char *input_ports;  /* names given to define_input: "a, b" */
     int role, program, rank, ranks, owns_mpi, ended, byes;
     int listeners;          /* ranks that receive: all, or only rank 0 */
     int alone;              /* receive_alone was called */
@@ -127,6 +129,7 @@ struct cotocoa_context {
     int held;
     ctco_arrival *arrivals; int arrival_count, arrival_capacity;    /* in the order of their notices */
     int64_t pass, passed[COTOCOA_MAX_PROGRAMS];                     /* looks at them, and the last that found one of a program */
+    int64_t asked[COTOCOA_MAX_PROGRAMS];                            /* the last that left a question of a program */
     int *busy[COTOCOA_MAX_PROGRAMS];    /* groups that work on a task of this rank */
     char *near[COTOCOA_MAX_PROGRAMS];   /* groups whose first rank can read the memory of this one */
     int probe;                          /* file by which the others find that out */
@@ -154,6 +157,8 @@ MPI_Datatype ctco_mpi_type(int dtype);
 int ctco_check_view(const char *name, const cotocoa_array_view *array, int any_size, cotocoa_error *error);
 /* The slot whose turn it is, after its previous content has been consumed. */
 int ctco_next_slot(cotocoa_context *ctx, int connection);
+/* Send what is held here and whose turn has come. */
+void ctco_pump(cotocoa_context *ctx);
 int ctco_slot_free(cotocoa_context *ctx, ctco_slot *slot);
 int ctco_reserve(cotocoa_context *ctx, int connection, int slot, size_t bytes);
 /* The data of a source rank's shared slot, with room for this many bytes. */
@@ -193,4 +198,7 @@ void ctco_receive_question(cotocoa_context *ctx, const ctco_notice *notice, coto
 void ctco_inputs_check_unused(cotocoa_context *ctx);
 void ctco_inputs_free(cotocoa_context *ctx);
 void ctco_replies_finish(cotocoa_context *ctx);
+void ctco_inputs_finish(cotocoa_context *ctx);
+/* Keep the value in `spare` for a step that this rank has not come to. */
+void ctco_keep_early(cotocoa_context *ctx, size_t bytes);
 #endif

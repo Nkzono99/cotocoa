@@ -85,6 +85,7 @@ contains
     type(ctca_message) :: message
     real(c_double), allocatable :: values(:)
     real(c_float) :: grid(4, 3, 6)
+    type(ctca_status) :: status
     real(c_double) :: top
     integer :: spikes, x, y, z, step
     logical :: available
@@ -112,6 +113,8 @@ contains
         end do
         call message%reply(grid)
       case default
+        call message%copy_to(values, status)
+        call require(status%code /= 0 .and. index(status%message, 'has no data') > 0, 'copy_to of a question')
         call message%reply([real(c_double) :: step, message%time(), top, spikes])
       end select
       call message%complete()

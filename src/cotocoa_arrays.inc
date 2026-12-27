@@ -97,7 +97,10 @@
     integer(c_int) :: rc
     rc = c_get_view(self%handle, view, error)
     if (rc == 0) then
-      if (view%ndim /= 1 .or. view%dtype /= 1) then
+      if (.not. c_associated(view%data)) then
+        call local_error(error, 'copy_to: the message asks for a value and has no data')
+        rc = error%code
+      else if (view%ndim /= 1 .or. view%dtype /= 1) then
         call local_error(error, 'copy_to: destination type or rank differs from the message')
         rc = error%code
       else
@@ -229,7 +232,10 @@
     integer(c_int) :: rc
     rc = c_get_view(self%handle, view, error)
     if (rc == 0) then
-      if (view%ndim /= 2 .or. view%dtype /= 1) then
+      if (.not. c_associated(view%data)) then
+        call local_error(error, 'copy_to: the message asks for a value and has no data')
+        rc = error%code
+      else if (view%ndim /= 2 .or. view%dtype /= 1) then
         call local_error(error, 'copy_to: destination type or rank differs from the message')
         rc = error%code
       else
@@ -363,7 +369,10 @@
     integer(c_int) :: rc
     rc = c_get_view(self%handle, view, error)
     if (rc == 0) then
-      if (view%ndim /= 3 .or. view%dtype /= 1) then
+      if (.not. c_associated(view%data)) then
+        call local_error(error, 'copy_to: the message asks for a value and has no data')
+        rc = error%code
+      else if (view%ndim /= 3 .or. view%dtype /= 1) then
         call local_error(error, 'copy_to: destination type or rank differs from the message')
         rc = error%code
       else
@@ -493,7 +502,10 @@
     integer(c_int) :: rc
     rc = c_get_view(self%handle, view, error)
     if (rc == 0) then
-      if (view%ndim /= 1 .or. view%dtype /= 2) then
+      if (.not. c_associated(view%data)) then
+        call local_error(error, 'copy_to: the message asks for a value and has no data')
+        rc = error%code
+      else if (view%ndim /= 1 .or. view%dtype /= 2) then
         call local_error(error, 'copy_to: destination type or rank differs from the message')
         rc = error%code
       else
@@ -625,7 +637,10 @@
     integer(c_int) :: rc
     rc = c_get_view(self%handle, view, error)
     if (rc == 0) then
-      if (view%ndim /= 2 .or. view%dtype /= 2) then
+      if (.not. c_associated(view%data)) then
+        call local_error(error, 'copy_to: the message asks for a value and has no data')
+        rc = error%code
+      else if (view%ndim /= 2 .or. view%dtype /= 2) then
         call local_error(error, 'copy_to: destination type or rank differs from the message')
         rc = error%code
       else
@@ -759,7 +774,10 @@
     integer(c_int) :: rc
     rc = c_get_view(self%handle, view, error)
     if (rc == 0) then
-      if (view%ndim /= 3 .or. view%dtype /= 2) then
+      if (.not. c_associated(view%data)) then
+        call local_error(error, 'copy_to: the message asks for a value and has no data')
+        rc = error%code
+      else if (view%ndim /= 3 .or. view%dtype /= 2) then
         call local_error(error, 'copy_to: destination type or rank differs from the message')
         rc = error%code
       else
@@ -889,7 +907,10 @@
     integer(c_int) :: rc
     rc = c_get_view(self%handle, view, error)
     if (rc == 0) then
-      if (view%ndim /= 1 .or. view%dtype /= 3) then
+      if (.not. c_associated(view%data)) then
+        call local_error(error, 'copy_to: the message asks for a value and has no data')
+        rc = error%code
+      else if (view%ndim /= 1 .or. view%dtype /= 3) then
         call local_error(error, 'copy_to: destination type or rank differs from the message')
         rc = error%code
       else
@@ -999,7 +1020,10 @@
     integer(c_int) :: rc
     rc = c_get_view(self%handle, view, error)
     if (rc == 0) then
-      if (view%ndim /= 2 .or. view%dtype /= 3) then
+      if (.not. c_associated(view%data)) then
+        call local_error(error, 'copy_to: the message asks for a value and has no data')
+        rc = error%code
+      else if (view%ndim /= 2 .or. view%dtype /= 3) then
         call local_error(error, 'copy_to: destination type or rank differs from the message')
         rc = error%code
       else
@@ -1111,7 +1135,10 @@
     integer(c_int) :: rc
     rc = c_get_view(self%handle, view, error)
     if (rc == 0) then
-      if (view%ndim /= 3 .or. view%dtype /= 3) then
+      if (.not. c_associated(view%data)) then
+        call local_error(error, 'copy_to: the message asks for a value and has no data')
+        rc = error%code
+      else if (view%ndim /= 3 .or. view%dtype /= 3) then
         call local_error(error, 'copy_to: destination type or rank differs from the message')
         rc = error%code
       else

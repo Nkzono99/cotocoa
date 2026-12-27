@@ -236,13 +236,19 @@ class Context:
 
     def input(self, port, *, step, time=None, time_step=0.0):
         """The part of this rank of the value that holds at this step, or None if no program gives it.
-        The next call for the port changes the array."""
+        The array is read-only, and the next call for the port changes it."""
+        if port not in self._inputs:
+            raise ValueError(f"input {port}: call define_input for it first")
         values, given = self._inputs[port], C.c_int()
         options = Options(_int64(step, "step"), time is not None, 0.0 if time is None else time)
         self._call("input", port.encode(), C.byref(options), time_step, C.byref(self._view(values)), C.byref(given))
         if given.value:
             self._given.add(port)
-        return values if port in self._given else None
+        if port not in self._given:
+            return None
+        values = values.view()
+        values.flags.writeable = False
+        return values
 
     def reply(self, message, values):
         """Answer a message of the kind "input", which another process of the program may have received.

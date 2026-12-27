@@ -207,7 +207,7 @@ Taskの受け取り（`ctx.tasks`）には使えません。CやFortranの受け
 
 | 書き方 | 用途 |
 | --- | --- |
-| `App(name, *, config=None, frame=None, queue=2)` | `name` は設定ファイルの `programs` に書いた自分の名前。`config` は [Context](GUIDE-PYTHON.md#context) と同じ。`frame` は、メッセージを、関数やメソッドに渡すものへ変換する関数 |
+| `App(name, *, config=None, frame=None, queue=2)` | `name` は設定ファイルの `programs` に書いた自分の名前。`config` は [Context](GUIDE-PYTHON.md#context) と同じ。`frame` は、メッセージを、関数やメソッドに渡すものへ変換する関数。[`provide`](INPUTS.md) に渡す `kind` が `input` のもの（`array` は `None`）も、これを通る |
 | `@app.each("a", …)` | 関数を登録する |
 | `@app.register`・`app.register(cls, …)` | クラスを登録する。2つ目以降の引数は `__init__` に渡る |
 | `@app.on("a", …)`・`@app.on(関数)` | クラスのメソッドが何を受け取るかを書く。1つのメソッドに重ねて書ける |

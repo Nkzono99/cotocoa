@@ -20,6 +20,8 @@ struct ctco_input {
     int started, used;                  /* used: a value was given */
     int64_t step, asked, holds;         /* last step seen, last one asked for, and the one whose value holds */
 };
+/* Rank 0 asks for all ranks, so the part of another one may come before that rank gets to the step. */
+struct ctco_early { ctco_early *next; char *data; size_t bytes; };
 struct ctco_reply { ctco_reply *next; int count; MPI_Request *requests; char *data; };
 
 static int input_of(const cotocoa_context *ctx,const char *port)
@@ -30,25 +32,41 @@ static int input_of(const cotocoa_context *ctx,const char *port)
     }
     return -1;
 }
+/* Whether define_input was called for this port, also if no program gives it. */
+static int is_defined(const cotocoa_context *ctx,const char *port)
+{
+    size_t n=strlen(port);
+    for(const char *at=ctx->input_ports;at && *at;at+=2) {
+        const char *end=at+strcspn(at,",");
+        if((size_t)(end-at)==n && !memcmp(at,port,n)) return 1;
+        if(!*(at=end)) break;
+    }
+    return 0;
+}
 int cotocoa_define_input(cotocoa_context *ctx,const char *port,const cotocoa_grid *g,cotocoa_error *error)
 {
     if(!ctx || !port || !g) return ctco_fail(error,COTOCOA_INVALID,"define_input requires a Context, a port and a grid");
-    if(g->ndim<1 || g->ndim>3 || (g->dtype!=COTOCOA_FLOAT64 && g->dtype!=COTOCOA_FLOAT32))
-        return ctco_fail(error,COTOCOA_INVALID,"define_input %s: needs one to three axes and float64 or float32",port);
-    size_t used=strlen(ctx->input_ports); snprintf(ctx->input_ports+used,sizeof(ctx->input_ports)-used,"%s%s",used ? ", " : "",port);
-    int index=input_of(ctx,port); if(index<0) return COTOCOA_OK;
+    int good=g->ndim>=1 && g->ndim<=3 && (g->dtype==COTOCOA_FLOAT64 || g->dtype==COTOCOA_FLOAT32),index=input_of(ctx,port);
+    if(!good && index<0) return ctco_fail(error,COTOCOA_INVALID,"define_input %s: needs one to three axes and float64 or float32",port);
+    if(!is_defined(ctx,port)) {
+        size_t used=ctx->input_ports ? strlen(ctx->input_ports) : 0,size=used+strlen(port)+3; char *grown=realloc(ctx->input_ports,size);
+        if(!grown) return ctco_fail(error,COTOCOA_MEMORY,"cannot allocate the input %s",port);
+        snprintf(grown+used,size-used,"%s%s",used ? ", " : "",port); ctx->input_ports=grown;
+    }
+    if(index<0) return COTOCOA_OK;
     ctco_route *r=&ctx->routes[index];
     if(r->input) return ctco_fail(error,COTOCOA_STATE,"define_input %s: it is already defined",port);
     enum { DTYPE, NDIM, SHAPE, BOX=5, WORDS=11 };
     int64_t mine[WORDS]={g->dtype,g->ndim,1,1,1},elements=1; int inside=1,none=0;
-    for(int d=0;d<3;++d) {
+    for(int d=0;good && d<3;++d) {
         int64_t n=d<g->ndim ? g->shape[d] : 1,low=d<g->ndim ? g->offset[d] : 0,count=d<g->ndim ? g->count[d] : 1;
         inside=inside && n>0 && low>=0 && count>=0 && low<=n && count<=n-low;
         none|=!count; mine[SHAPE+d]=n; mine[BOX+d]=low; mine[BOX+3+d]=count;
         if(inside && !none) { if(elements>INT_MAX/count) inside=0; else elements*=count; }
     }
     if(none) { memset(&mine[BOX],0,6*sizeof(*mine)); elements=0; }
-    if(!inside || elements>(INT_MAX-(int64_t)sizeof(ctco_done))/(int64_t)ctco_itemsize(g->dtype)) mine[DTYPE]=-1;
+    if(!good) mine[DTYPE]=-2;       /* the other ranks hear of it, too */
+    else if(!inside || elements>(INT_MAX-(int64_t)sizeof(ctco_done))/(int64_t)ctco_itemsize(g->dtype)) mine[DTYPE]=-1;
     int64_t *all=malloc((size_t)ctx->ranks*sizeof(mine)); size_t bytes=sizeof(cotocoa_question)+(size_t)ctx->ranks*6*sizeof(int64_t);
     ctco_input *in=calloc(1,sizeof(*in)); cotocoa_question *q=calloc(1,bytes);
     if(!all || !in || !q) ctco_fatal(ctx,"cannot allocate the input %s",port);
@@ -56,7 +74,8 @@ int cotocoa_define_input(cotocoa_context *ctx,const char *port,const cotocoa_gri
     const char *reason=NULL;
     for(int i=0;i<ctx->ranks;++i) {
         const int64_t *a=all+i*WORDS;
-        if(a[DTYPE]<0) reason="a part is not inside the array, or has more than 2 GB";
+        if(a[DTYPE]==-2) reason="needs one to three axes and float64 or float32";
+        else if(a[DTYPE]<0) reason="a part is not inside the array, or has more than 2 GB";
         else if(!reason && memcmp(a,all,BOX*sizeof(*a))) reason="the ranks define different arrays";
         q->wanted.parts|=memcmp(&a[BOX],(int64_t[6]){0,0,0,all[SHAPE],all[SHAPE+1],all[SHAPE+2]},6*sizeof(*a))!=0;
         memcpy(q->boxes[i],&a[BOX],6*sizeof(*a));
@@ -76,9 +95,25 @@ static int check_inputs(cotocoa_context *ctx,cotocoa_error *error)
         const ctco_connection *c=&ctx->plan.connections[i];
         if(c->kind==CTCO_INPUT && c->producer==ctx->program && !ctx->routes[i].input)
             return ctco_fail(error,COTOCOA_INVALID,"connection %s: program %s does not take '%s'; it takes %s",c->name,
-                ctx->plan.programs[ctx->program].name,c->source_port,ctx->input_ports[0] ? ctx->input_ports : "nothing");
+                ctx->plan.programs[ctx->program].name,c->source_port,ctx->input_ports ? ctx->input_ports : "nothing");
     }
     ctx->inputs_checked=1; return COTOCOA_OK;
+}
+void ctco_keep_early(cotocoa_context *ctx,size_t bytes)
+{
+    ctco_early **link=&ctx->early,*e=malloc(sizeof(*e)); if(!e) ctco_fatal(ctx,"cannot allocate a value");
+    *e=(ctco_early){.data=ctx->spare,.bytes=bytes}; ctx->spare=NULL; ctx->spare_bytes=0;
+    while(*link) link=&(*link)->next;
+    *link=e;
+}
+static void take_early(cotocoa_context *ctx,int index,ctco_slot *s)
+{
+    for(ctco_early **link=&ctx->early;*link;link=&(*link)->next) {
+        ctco_early *e=*link; ctco_done d; memcpy(&d,e->data,sizeof(d));
+        if(d.connection!=index || d.sequence!=s->notice.sequence) continue;
+        free(s->buffer); s->buffer=e->data; s->capacity=e->bytes; s->view.shape[0]=(int64_t)(e->bytes-sizeof(d));
+        s->state=SLOT_DONE; *link=e->next; free(e); return;
+    }
 }
 static void ask(cotocoa_context *ctx,int index,int64_t step,const cotocoa_send_options *o,double time)
 {
@@ -88,7 +123,7 @@ static void ask(cotocoa_context *ctx,int index,int64_t step,const cotocoa_send_o
     n->form=COTOCOA_ARRAY; n->dtype=w->dtype; n->ndim=w->ndim; n->elements=w->shape[0]*w->shape[1]*w->shape[2];
     n->sequence=++r->sequence; n->step=step; n->has_time=!!o->has_time; n->time=time;
     for(int d=0;d<3;++d) { n->shape[d]=w->shape[d]; if(d<w->ndim) n->global_shape[d]=w->shape[d]; }
-    if(ctx->rank) { s->state=SLOT_SENT; return; }
+    if(ctx->rank) { s->state=SLOT_SENT; take_early(ctx,index,s); return; }
     if(n->sequence==1) MPI_Isend(in->definition,(int)in->definition->bytes,MPI_BYTE,ctco_consumer_rank(ctx,index),TAG_PAYLOAD+index,ctx->data_comm,&in->request);
     ctco_send_notice(ctx,index,s,ctco_consumer_rank(ctx,index));
 }
@@ -100,14 +135,16 @@ static void take(cotocoa_context *ctx,int index,int64_t step,void *values)
     if(w->parts ? in->mine>0 : ctx->rank==0) {
         ctco_slot *s=r->slots; double started=MPI_Wtime();
         while(!s->notice.sequence || s->notice.step!=step) ++s;
-        while(!ctco_slot_free(ctx,s)) { ctco_exports_progress(ctx); ctco_guard("the value of an input",started); }
+        while(!ctco_slot_free(ctx,s)) { ctco_pump(ctx); ctco_guard("the value of an input",started); }
         ctco_waited(started);
         if(s->view.shape[0]!=(int64_t)bytes) ctco_fatal(ctx,"%s: got %lld bytes instead of %lld",ctx->plan.connections[index].name,(long long)s->view.shape[0],(long long)bytes);
         memcpy(values,s->buffer+sizeof(ctco_done),bytes);
     }
     if(w->parts) return;
     MPI_Request request; MPI_Ibcast(values,(int)in->mine,ctco_mpi_type(w->dtype),0,ctx->agree_comm,&request);
-    ctco_wait_request(&request,"the value of an input");
+    double started=MPI_Wtime(); int done;
+    while(MPI_Test(&request,&done,MPI_STATUS_IGNORE),!done) { ctco_pump(ctx); ctco_guard("the value of an input",started); }
+    ctco_waited(started);
 }
 static void write_shape(char *text,size_t size,const int64_t *shape,int ndim)
 {
@@ -127,6 +164,7 @@ int cotocoa_input(cotocoa_context *ctx,const char *port,const cotocoa_send_optio
     if(!ctx || !port || !o || !given) return ctco_fail(error,COTOCOA_INVALID,"input requires a Context, a port, a step and an output");
     *given=0;
     int rc=ctx->inputs_checked ? COTOCOA_OK : check_inputs(ctx,error); if(rc) return rc;
+    if(!is_defined(ctx,port)) return ctco_fail(error,COTOCOA_INVALID,"input %s: call define_input for it first",port);
     int index=input_of(ctx,port); if(index<0) return COTOCOA_OK;
     const ctco_connection *c=&ctx->plan.connections[index]; ctco_input *in=ctx->routes[index].input; int64_t every=c->extract.every;
     if(!fits(in,ctx->rank,values)) {
@@ -137,6 +175,8 @@ int cotocoa_input(cotocoa_context *ctx,const char *port,const cotocoa_send_optio
     if(in->started && o->step<=in->step) return ctco_fail(error,COTOCOA_STATE,"input %s: step %lld does not come after step %lld",port,(long long)o->step,(long long)in->step);
     int64_t rest=o->step%every,holds=o->step-(rest<0 ? rest+every : rest);     /* values are for the multiples of every */
     int64_t next=in->started && in->asked+every>holds ? in->asked+every : holds;
+    if(o->has_time && time_step==0) for(int64_t s=next;s<=o->step+c->ahead;s+=every) if(s!=o->step)
+        return ctco_fail(error,COTOCOA_INVALID,"input %s: at step %lld it asks for step %lld, whose time needs time_step",port,(long long)o->step,(long long)s);
     ctx->current_connection=index; ctx->current_step=holds; ctco_status(ctx,"input",NULL,0);
     in->started=1; in->step=o->step;
     if(next<=o->step+c->ahead) ctco_exports_settle(ctx);    /* a frame with a trigger comes before the question, or not at all */
@@ -155,8 +195,14 @@ void ctco_inputs_check_unused(cotocoa_context *ctx)
         fflush(stderr);
     }
 }
+void ctco_inputs_finish(cotocoa_context *ctx)
+{
+    for(int i=0;i<ctx->plan.connection_count;++i) if(ctx->routes[i].input) ctco_wait_request(&ctx->routes[i].input->request,"the definition of an input");
+}
 void ctco_inputs_free(cotocoa_context *ctx)
 {
+    for(ctco_early *e=ctx->early;e;) { ctco_early *next=e->next; free(e->data); free(e); e=next; }
+    free(ctx->input_ports);
     for(int i=0;i<ctx->plan.connection_count;++i) {
         ctco_route *r=&ctx->routes[i];
         if(r->input) free(r->input->definition);

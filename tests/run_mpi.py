@@ -21,6 +21,7 @@ from cotocoa.cli import _launch_command
 from cotocoa.config import commands, load_config
 import export_cases
 import export_logic
+import input_order
 from inputs import CONNECTIONS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -223,6 +224,11 @@ def app():
                 connections, {'APP_MISTAKE': mistake}, failure=reason)
 
 
+def out_of_step(case, models):
+    ranks = {'sim': 3, 'model': models, **({'worker': 1} if case == 'tasks' else {})}
+    return {name: (program('input_order', 'python', case, name), n) for name, n in ranks.items()}
+
+
 def inputs():
     """Values from a model, in every language, for one that is slower than the simulation, and with any number of its processes."""
     def job(source, target, models, role='model'):
@@ -238,6 +244,11 @@ def inputs():
         couple(f'inputs-wrong-{mistake}', job('python', 'python', 1), CONNECTIONS, {'INPUTS_MISTAKE': mistake}, failure=reason)
     couple('inputs-wrong-port', job('python', 'python', 1), [*CONNECTIONS, {'from': 'model.x', 'to': 'sim.x', 'kind': 'input'}],
            failure="program sim does not take 'x'; it takes now, early, slow, unused, wave")
+    for case, models in (('lag', 1), ('lag', 2), ('lag-ahead', 1), ('order', 1), ('order', 2), ('tasks', 1)):
+        couple(f'inputs-out-of-step-{case}-{models}', out_of_step(case, models), input_order.CASES[case])
+    for mistake, reason in (('late', 'at step 1 it asks for step 3, whose time needs time_step'), ('undefined', 'input w: call define_input for it first')):
+        connection = {**input_order.INPUT, 'every': 1+2*(mistake == 'late'), 'ahead': 2}
+        couple(f'inputs-wrong-{mistake}', out_of_step(mistake, 1), [connection], failure=reason)
 
 
 def launch():

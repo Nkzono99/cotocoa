@@ -205,9 +205,9 @@ int cotocoa_publish_rows(cotocoa_context *ctx, const char *port,
  * the type and shape of this rank's part, without gaps, first axis first. *given is 0, and
  * values stay as they are, if nothing gives this input or if the value has not changed
  * since the last call. The value for step s is asked for at step s-ahead, after everything
- * published before that call:
- * what the other program does with those frames comes first. time_step is the time
- * between two steps, for the times of the steps asked in advance. */
+ * published before that call: what the other program does with those frames comes first.
+ * time_step is the time between two steps. It is needed with has_time if ahead or every
+ * of the connection make this call ask for another step than the present one. */
 int cotocoa_define_input(cotocoa_context *ctx, const char *port,
                          const cotocoa_grid *grid, cotocoa_error *error);
 int cotocoa_input(cotocoa_context *ctx, const char *port,
