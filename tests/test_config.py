@@ -169,8 +169,11 @@ def test_inputs(config):
     plan = load_config(data)
     assert (plan.producers, plan.consumers) == (('sim',), ('model',))
     assert plan.text().endswith('connection e0\nfrom model e0\nto sim e0\ninput\nevery 10\nahead 20\n')
+    part = {**data['connections'][1], 'selection': {'x': [10, -1], 'z': 16}}
+    assert load_config({**data, 'connections': [data['connections'][0], part]}).text() == plan.text()+'select x 10 -1\nselect z 16\n'
     for settings, reason in (
-            ({'ahead': -1}, 'ahead must be an integer from 0 to 4000'), ({'every': 0}, 'every must be'), ({'start': 3}, "unknown=\\['start'\\]"),
+            ({'selection': 'x > 1'}, 'e0.selection: a condition is for rows'), ({'selection': {'x': [1, 9, 2]}}, 'without a stride'),
+            ({'selection': {'x': '1'}}, 'e0.selection.x must be'), ({'ahead': -1}, 'ahead must be an integer from 0 to 4000'), ({'every': 0}, 'every must be'), ({'start': 3}, "unknown=\\['start'\\]"),
             ({'from': 'other.e0'}, 'unknown program'), ({'kind': 'stream', 'every': 1}, 'cannot both send and receive|unknown')):
         entry = {**data['connections'][1], **settings}
         with pytest.raises(ConfigError, match=reason):

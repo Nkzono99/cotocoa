@@ -229,6 +229,7 @@ static int connection_line(ctco_plan *p,ctco_connection *c,char **w,int n,const 
     }
     x->given|=1;
     if(!strcmp(key,"every")) return n==2 && integer(w[1],1,INT64_MAX,&x->every);
+    if(!strcmp(key,"select")) return range(w,n,x->ranges,&x->range_count,COTOCOA_MAX_COLUMNS);
     x->given|=2;
     if(!strcmp(key,"start")) return n==2 && integer(w[1],INT64_MIN,INT64_MAX,&x->start);
     if(!strcmp(key,"stop")) return n==2 && integer(w[1],INT64_MIN,INT64_MAX,&x->stop);
@@ -237,7 +238,6 @@ static int connection_line(ctco_plan *p,ctco_connection *c,char **w,int n,const 
         static const char *const types[]={"float64","float32"};
         return n==2 && (x->dtype=one_of(w[1],types,2))!=0;
     }
-    if(!strcmp(key,"select")) return range(w,n,x->ranges,&x->range_count,COTOCOA_MAX_COLUMNS);
     if(!strcmp(key,"where")) return !(*reason=condition(rest,0,&x->where));
     if(!strcmp(key,"trigger")) return !(*reason=condition(rest,1,&x->trigger));
     if(!strcmp(key,"reduce")) {
@@ -272,7 +272,8 @@ static const char *validate(ctco_plan *p)
         if(!c->source_port[0] || !c->target_port[0]) return "a connection needs `from` and `to`";
         if(c->ahead && c->kind!=CTCO_INPUT) return "ahead is for an input";
         if(c->kind==CTCO_INPUT) {
-            if(c->delivery!=CTCO_ALL || (x->given&2)) return "an input takes no option but every and ahead";
+            if(c->delivery!=CTCO_ALL || (x->given&2)) return "an input takes no option but every, ahead and a selection of ranges";
+            for(int k=0;k<x->range_count;++k) if(x->ranges[k].stride!=1) return "the selection of an input has every point of its ranges: no stride";
             /* The program that uses the value asks for it, so that a program still either sends or receives. */
             int asks=c->consumer; char port[64];
             c->consumer=c->producer; c->producer=asks;

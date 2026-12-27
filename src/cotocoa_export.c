@@ -29,8 +29,6 @@ typedef int64_t ANY_TYPE bits_in_place;
 typedef uint64_t ANY_TYPE word8;
 typedef uint32_t ANY_TYPE word4;
 
-/* The selected points of a grid: point k of an axis is at low + k*stride. */
-typedef struct { int64_t low[3], stride[3], count[3]; int fixed[3]; } selection;
 /* The selected points that this rank owns: first <= k < first+count. */
 typedef struct { int64_t first[3], count[3]; } share;
 /* One grid point's contribution to an interpolated point. */
@@ -57,7 +55,7 @@ typedef struct {
 /* A quantity that a trigger compares. */
 typedef struct {
     int port, evaluated;        /* port: -1 until defined; evaluated: this rank's part of the current step */
-    selection chosen; share mine; double points;
+    ctco_selection chosen; share mine; double points;
     double local[2], global[2];
 } watch;
 
@@ -66,7 +64,7 @@ typedef struct {
     /* what this rank contributes */
     int dtype, wire, combine;               /* combine: shares overlap in the result */
     int contributes;
-    selection chosen;
+    ctco_selection chosen;
     share mine;
     int reduced[3];
     int64_t part_offset[3], part_shape[3];  /* place in the result */
@@ -153,8 +151,7 @@ static int axis_of(const cotocoa_grid *g,const char *name)
     for(int d=0;d<g->ndim;++d) if(!strcmp(g->axes[d],name)) return d;
     return -1;
 }
-/* Turn the configured ranges, whose axes exist, into grid points. Negative positions count from the end. */
-static int choose(const char *where,const cotocoa_grid *g,const ctco_range *ranges,int count,selection *s,cotocoa_error *error)
+int ctco_choose(const char *where,const cotocoa_grid *g,const ctco_range *ranges,int count,ctco_selection *s,cotocoa_error *error)
 {
     for(int d=0;d<3;++d) { s->low[d]=0; s->stride[d]=1; s->count[d]=d<g->ndim ? g->shape[d] : 1; s->fixed[d]=d>=g->ndim; }
     for(int i=0;i<count;++i) {
@@ -168,7 +165,7 @@ static int choose(const char *where,const cotocoa_grid *g,const ctco_range *rang
     return COTOCOA_OK;
 }
 static int64_t ceil_div(int64_t a,int64_t b) { return a>0 ? (a-1)/b+1 : 0; }
-static int intersect(const cotocoa_grid *g,const selection *s,share *m)
+static int intersect(const cotocoa_grid *g,const ctco_selection *s,share *m)
 {
     int any=1;
     for(int d=0;d<3;++d) {
@@ -233,7 +230,7 @@ static int choose_grid(cotocoa_context *ctx,export *e,const cotocoa_grid *g,char
     e->dtype=x->dtype ? x->dtype : g->dtype;
     if(!x->dtype && g->dtype==COTOCOA_INT32 && (x->point_count || x->reduce>=CTCO_SUM)) e->dtype=COTOCOA_FLOAT64;
     if(x->point_count) { strcpy(out_axes[0],"point"); e->wire=COTOCOA_FLOAT64; return choose_points(ctx,e,g,error); }
-    int rc=choose(c->name,g,x->ranges,x->range_count,&e->chosen,error); if(rc) return rc;
+    int rc=ctco_choose(c->name,g,x->ranges,x->range_count,&e->chosen,error); if(rc) return rc;
     if(x->reduce) {
         e->combine=x->reduce==CTCO_MEAN ? CTCO_SUM : x->reduce;
         for(int d=0;d<g->ndim && !x->over_count;++d) e->reduced[d]=1;
@@ -345,7 +342,7 @@ int cotocoa_define_grid(cotocoa_context *ctx,const char *name,const cotocoa_grid
             watch *w=&e->watches[k]; const ctco_quantity *u=&c->extract.trigger->quantities[k]; if(w->port!=number) continue;
             char reason[512];
             if(!ctco_check_watched(u,COTOCOA_GRID,(const char (*)[64])g->axes,g->ndim,reason,sizeof(reason))) return ctco_fail(error,COTOCOA_INVALID,"connection %s: %s",c->name,reason);
-            if((rc=choose(c->name,g,u->ranges,u->range_count,&w->chosen,error))) return rc;
+            if((rc=ctco_choose(c->name,g,u->ranges,u->range_count,&w->chosen,error))) return rc;
             intersect(g,&w->chosen,&w->mine); w->points=(double)w->chosen.count[0]*(double)w->chosen.count[1]*(double)w->chosen.count[2];
         }
     }
@@ -715,7 +712,7 @@ static const char *at(const cotocoa_array_view *a,const int64_t *origin,const in
     return p;
 }
 /* The points of a share, one by one or combined with `op`, to consecutive elements with the first axis first. */
-static void walk(const selection *s,const share *m,const int *reduced,int op,int wire,const cotocoa_array_view *a,const int64_t *origin,char *to)
+static void walk(const ctco_selection *s,const share *m,const int *reduced,int op,int wire,const cotocoa_array_view *a,const int64_t *origin,char *to)
 {
     int64_t first[3],n[3]={1,1,1},from[3]={0,0,0},into[3]={0,0,0},elements=1; int used=0;
     for(int d=0;d<3;++d) {
@@ -1270,6 +1267,7 @@ int cotocoa_message_positions(const cotocoa_message *m,int axis,int64_t capacity
 {
     if(!m || !count) return ctco_fail(error,COTOCOA_INVALID,"positions requires a message and an output");
     *count=0;
+    if(m->question) return ctco_question_positions(m,axis,capacity,values,count,error);
     if(!m->origin || m->metadata.form!=COTOCOA_GRID) return COTOCOA_OK;
     const int64_t *w=m->origin->words;
     if(axis<0 || axis>=w[D_GRID_NDIM]) return ctco_fail(error,COTOCOA_INVALID,"positions: the grid has %d axes",(int)w[D_GRID_NDIM]);

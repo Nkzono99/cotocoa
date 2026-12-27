@@ -234,9 +234,16 @@ class Context:
         self._call("define_input", port.encode(), C.byref(grid))
         self._inputs[port] = np.zeros(tuple(grid.count)[:grid.ndim], dtype, order="F")
 
+    def input_range(self, port):
+        """(offset, shape) of the box of the whole grid that another program gives, or None if no program gives this input."""
+        offset, count = (C.c_int64*3)(), (C.c_int64*3)()
+        self._call("input_range", port.encode(), offset, count)
+        ndim = self._inputs[port].ndim
+        return (tuple(offset)[:ndim], tuple(count)[:ndim]) if count[0] else None
+
     def input(self, port, *, step, time=None, time_step=0.0):
         """The part of this rank of the value that holds at this step, or None if no program gives it.
-        The array is read-only, and the next call for the port changes it."""
+        Points that the connection does not select are 0. The array is read-only, and the next call for the port changes it."""
         if port not in self._inputs:
             raise ValueError(f"input {port}: call define_input for it first")
         values, given = self._inputs[port], C.c_int()
@@ -351,7 +358,7 @@ class Message:
             ids = lib.cotocoa_message_ids(handle, C.byref(which))
             self._ids = which.value, np.ctypeslib.as_array(ids, (self.shape[0],)) if which.value >= 0 and self.shape[0] else np.empty(0, np.int64)
         self.coordinates = {}
-        """Where on the producer's grid the frame was taken: positions in grid points per axis."""
+        """Where on the producer's grid the frame was taken, or where the value of an input goes: positions in grid points per axis."""
         for axis, name in enumerate(self.grid_axes):
             count = C.c_int64()
             _check(lib.cotocoa_message_positions(handle, axis, 0, None, C.byref(count), C.byref(error)), error)

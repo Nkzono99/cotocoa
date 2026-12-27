@@ -233,22 +233,29 @@ int cotocoa_publish_rows(cotocoa_context *ctx, const char *port,
  *
  * grid is the array that the program wants, float64 or float32. offset and count are
  * the part that this rank needs: parts may overlap, and count is 0 if it needs none.
- * Of a small array such as a uniform field, every rank wants all.
+ * Of a small array such as a uniform field, every rank wants all. The connection may
+ * select a range on some axes: only these points are asked for and sent.
  * input writes the value that holds at options->step to where `values` points, an array of
- * the type and shape of this rank's part, without gaps, first axis first. *given is 0, and
+ * the type and shape of this rank's part, without gaps, first axis first. Elements that
+ * the connection does not select stay as they are. *given is the same on all ranks: 0, and
  * values stay as they are, if nothing gives this input or if the value has not changed
  * since the last call. The value for step s is asked for at step s-ahead, after everything
  * published before that call: what the other program does with those frames comes first.
  * time_step is the time between two steps. It is needed with has_time if ahead or every
- * of the connection make this call ask for another step than the present one. */
+ * of the connection make this call ask for another step than the present one.
+ * input_range, after define_input, gives the box of the whole grid that values come for:
+ * count is 0 if nothing gives this input. A single call does; it is not collective. */
 int cotocoa_define_input(cotocoa_context *ctx, const char *port,
                          const cotocoa_grid *grid, cotocoa_error *error);
+int cotocoa_input_range(const cotocoa_context *ctx, const char *port, int64_t offset[3],
+                        int64_t count[3], cotocoa_error *error);
 int cotocoa_input(cotocoa_context *ctx, const char *port,
                   const cotocoa_send_options *options, double time_step,
                   const cotocoa_array_view *values, int *given, cotocoa_error *error);
 
 /* The program that gives the value receives a message of the kind COTOCOA_INPUT, whose
- * shape and dtype are those of the array that is wanted, without data. reply gives the
+ * shape and dtype are those of the array that is wanted, without data. grid_shape is that
+ * of define_input, and positions gives the points of it that are wanted. reply gives the
  * value, and comes before complete; if all ranks of a group receive, that of rank 0 counts.
  * After receive_alone, any process of the program may give it with answer, also later: the
  * question is plain memory of `bytes` bytes, which can be sent there. */
@@ -282,7 +289,7 @@ int cotocoa_message_view(const cotocoa_message *message,
                          cotocoa_array_view *out, cotocoa_error *error);
 int cotocoa_message_metadata(const cotocoa_message *message,
                              cotocoa_metadata *out, cotocoa_error *error);
-/* Positions of a frame on axis `axis` of the producer's grid, in grid points: one
+/* Positions of a frame, or of a value that is asked for, on axis `axis` of the producer's grid, in grid points: one
  * per element along that axis, one per point of a point list, or the single plane
  * a slice was taken at. *count is 0 for an axis that was reduced. values may be
  * NULL to ask for the count. */

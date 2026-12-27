@@ -22,6 +22,7 @@ from cotocoa.config import commands, load_config
 import export_cases
 import export_logic
 import input_order
+import input_selection
 from inputs import CONNECTIONS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -229,6 +230,10 @@ def out_of_step(case, models):
     return {name: (program('input_order', 'python', case, name), n) for name, n in ranks.items()}
 
 
+def selected(role, models, mistake='none'):
+    return {'sim': (program('input_selection', 'python', 'sim', mistake), input_selection.RANKS), 'model': (program('input_selection', 'python', role, mistake), models)}
+
+
 def inputs():
     """Values from a model, in every language, for one that is slower than the simulation, and with any number of its processes."""
     def job(source, target, models, role='model'):
@@ -243,7 +248,11 @@ def inputs():
     for mistake, reason in (('silent', 'now asks for a value; reply first'), ('twice', 'reply now: step 7 was answered before')):
         couple(f'inputs-wrong-{mistake}', job('python', 'python', 1), CONNECTIONS, {'INPUTS_MISTAKE': mistake}, failure=reason)
     couple('inputs-wrong-port', job('python', 'python', 1), [*CONNECTIONS, {'from': 'model.x', 'to': 'sim.x', 'kind': 'input'}],
-           failure="program sim does not take 'x'; it takes now, early, slow, unused, wave")
+           failure="program sim does not take 'x'; it takes now, early, slow, unused, wave, cut")
+    for role, models in (('model', 1), ('model', 2), ('app', 3)):
+        couple(f'inputs-selection-{role}-{models}', selected(role, models), input_selection.connections())
+    for mistake, (selection, reason) in input_selection.MISTAKES.items():
+        couple(f'inputs-selection-wrong-{mistake}', selected('model', 1, mistake), [{**input_order.INPUT, 'selection': selection}], failure=reason)
     for case, models in (('lag', 1), ('lag', 2), ('lag-ahead', 1), ('order', 1), ('order', 2), ('tasks', 1)):
         couple(f'inputs-out-of-step-{case}-{models}', out_of_step(case, models), input_order.CASES[case])
     for mistake, reason in (('late', 'at step 1 it asks for step 0, whose time needs time_step'), ('undefined', 'input w: call define_input for it first')):

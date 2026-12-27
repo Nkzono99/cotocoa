@@ -28,7 +28,7 @@ def test_every_extraction_is_read(tmp_path):
     assert result.returncode == 0, result.stderr
     assert f'connections={len(export_cases.CASES)}' in result.stdout
     assert check(tmp_path, SMALL+'task\nslots 3\n').returncode == 0
-    assert check(tmp_path, INPUT+'connection d\nfrom b phi\nto a phi\n').returncode == 0
+    assert check(tmp_path, INPUT+'select x 1 5\nselect z -1\nconnection d\nfrom b phi\nto a phi\n').returncode == 0
 
 
 @pytest.mark.parametrize('text,reason', [
@@ -45,7 +45,8 @@ def test_every_extraction_is_read(tmp_path):
     (SMALL.replace('4 2', '')+'columns a b\ncolumns a b\n', 'invalid line'),
     (SMALL.replace('4 2', '')+'start 5\nstop 4\n', 'stop is before start'),
     (SMALL.replace('4 2', '')+'where x > 1\nwhere x > 1\n', 'given twice'), (SMALL.replace('4 2', '')+'  where  x > 1\n  trigger max(x) > 1\npoint 1\n', 'points cannot be combined'), (SMALL.replace('4 2', '')+'point 1\nwhere x > 1\n', 'points cannot be combined'),
-    (SMALL+'ahead 1\n', 'ahead is for an input'), (INPUT+'start 1\n', 'no option but every and ahead'), (INPUT+'latest\n', 'no option but every and ahead'),
+    (SMALL+'ahead 1\n', 'ahead is for an input'), (INPUT+'start 1\n', 'no option but every, ahead and a selection'), (INPUT+'latest\n', 'no option but every, ahead and a selection'),
+    (INPUT+'where x > 1\n', 'no option but every, ahead and a selection'), (INPUT+'select x 1 5 2\n', 'no stride'),
     (INPUT+'ahead 4001\n', 'invalid line'), (INPUT+'connection d\nfrom a z\nto b y\ninput\n', 'an input has one source'),
     (INPUT+'connection d\nfrom a z\nto b z\n', 'cannot both send and receive'),
     ('x'*5000, 'line too long'),

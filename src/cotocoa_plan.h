@@ -61,7 +61,7 @@ typedef struct {
 
 /* What a connection extracts from what the program publishes. */
 typedef struct {
-    int given;              /* any option was set: only publish may serve the connection. 2: one besides every */
+    int given;              /* any option was set: only publish may serve the connection. 2: one that an input cannot have */
     int64_t every, start, stop, sample;
     int dtype;              /* 0: as published */
     int range_count;
@@ -118,7 +118,7 @@ int ctco_is_name(const char *text);
  *   axes NAME ... / units TEXT / time_unit TEXT
  *   every N / start STEP / stop STEP
  *   select NAME VALUE                  one plane
- *   select NAME LOW HIGH [STRIDE]
+ *   select NAME LOW HIGH [STRIDE]      no stride for an input
  *   where CONDITION                    rows only: `vz > 0 and not (x < 10 or x > 50)`
  *   reduce min|max|sum|mean [AXIS ...]
  *   point X [Y [Z]]                    repeated

@@ -177,6 +177,16 @@ def _selection(value, where):
     return lines
 
 
+def _input_selection(c):
+    chosen, where = c.get('selection', {}), f'{c["name"]}.selection'
+    if isinstance(chosen, str):
+        raise ConfigError(f'{where}: a condition is for rows; an input takes a range for each axis, such as {{z: [4, 20]}}')
+    lines = _selection(chosen, where)
+    if any(isinstance(x, list) and len(x) > 2 for x in chosen.values()):
+        raise ConfigError(f'{where}: an input needs every point of its ranges; give [low, high] without a stride')
+    return lines
+
+
 def _points(points, where):
     if not isinstance(points, list) or not 1 <= len(points) <= MAX_POINTS:
         raise ConfigError(f'{where} must list 1 to {MAX_POINTS} points')
@@ -264,7 +274,7 @@ class Plan:
             if c['kind'] == 'task':
                 lines.append('task')
             if c['kind'] == 'input':
-                lines += ['input', f'every {c["every"]}', f'ahead {c["ahead"]}']
+                lines += ['input', f'every {c["every"]}', f'ahead {c["ahead"]}', *_input_selection(c)]
                 continue
             if c['delivery'] == 'latest':
                 lines.append('latest')
@@ -310,7 +320,7 @@ def _connection(entry, programs, taken):
         if isinstance(entry, dict) and key in entry:
             raise ConfigError(f'connection.{key} no longer exists: {reason}; remove it')
     if isinstance(entry, dict) and entry.get('kind') == 'input':
-        _keys(entry, {'name', 'from', 'to', 'kind', 'every', 'ahead'}, {'from', 'to'}, 'connection of kind input')
+        _keys(entry, {'name', 'from', 'to', 'kind', 'every', 'ahead', 'selection'}, {'from', 'to'}, 'connection of kind input')
     else:
         _keys(entry, {'name', 'from', 'to', 'kind', 'delivery', 'buffer_slots', 'axes', 'units', 'time_unit'} | EXTRACTION,
               {'from', 'to'}, 'connection')
@@ -336,6 +346,7 @@ def _connection(entry, programs, taken):
     if c['kind'] == 'input':
         c['every'] = _integer(c.get('every', 1), 'every')
         c['ahead'] = _integer(c.get('ahead', 0), 'ahead', 0, MAX_AHEAD)
+        _input_selection(c)
         return c
     c['delivery'] = _choice(c.get('delivery', 'all'), 'delivery', ('all', 'latest'))
     c['buffer_slots'] = _integer(c.get('buffer_slots', 2), 'buffer_slots', high=4094)

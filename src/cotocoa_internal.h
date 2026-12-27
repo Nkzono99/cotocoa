@@ -22,15 +22,17 @@ typedef struct { int32_t connection, slot; int64_t sequence; } ctco_done;     /*
 
 /* What a model has to know to answer one question: plain memory that any process of its program can use. */
 typedef struct {
-    int32_t dtype, ndim, parts, reserved;   /* parts: every rank gets its own part of the array; 0: rank 0 gets all of it */
+    int32_t dtype, ndim, parts, grid_ndim;  /* parts: how many ranks get their own part of the array; 0: rank 0 gets all of it */
     int64_t shape[3];
     char axes[3][64], units[64], time_unit[64];
+    int64_t grid_shape[3], low[3], count[3];    /* the points of the grid of define_input that the array is for */
+    char grid_axes[3][64];
 } ctco_wanted;
 struct cotocoa_question {
     int64_t bytes;          /* of all this */
     ctco_done done;
     ctco_wanted wanted;
-    int64_t boxes[][6];     /* offset and shape of the part of every rank */
+    int64_t boxes[][7];     /* rank, offset and shape of these parts; that of rank 0 comes first and may be empty */
 };
 typedef struct ctco_input ctco_input;
 typedef struct ctco_reply ctco_reply;
@@ -176,6 +178,10 @@ void ctco_shared_unmap(char *data, size_t bytes);
 void ctco_place(char *frame, const int64_t *whole, const int64_t *offset, const int64_t *shape, const char *part, size_t unit);
 
 /* cotocoa_export.c */
+/* The selected points of a grid: point k of an axis is at low + k*stride. */
+typedef struct { int64_t low[3], stride[3], count[3]; int fixed[3]; } ctco_selection;
+/* Turn the configured ranges, whose axes exist, into grid points. Negative positions count from the end. */
+int ctco_choose(const char *connection, const cotocoa_grid *g, const ctco_range *ranges, int count, ctco_selection *s, cotocoa_error *error);
 /* n[0] x n[1] x n[2] elements of an array to those of type `wire` that are 1, into[1] and into[2] elements apart. */
 void ctco_copy_box(char *to, int wire, const char *from, int dtype, const int64_t *n, const int64_t *strides, const int64_t *into);
 /* Send the frames whose triggers are known by now. Every wait of a producer does this: others may wait for its share. */
@@ -194,6 +200,7 @@ void ctco_origin_release(ctco_origin *origin);
 
 /* cotocoa_input.c */
 void ctco_receive_question(cotocoa_context *ctx, const ctco_notice *notice, cotocoa_message *message);
+int ctco_question_positions(const cotocoa_message *m, int axis, int64_t capacity, double *values, int64_t *count, cotocoa_error *error);
 void ctco_inputs_check_unused(cotocoa_context *ctx);
 void ctco_inputs_free(cotocoa_context *ctx);
 void ctco_replies_finish(cotocoa_context *ctx);
