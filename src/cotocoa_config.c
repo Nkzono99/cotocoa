@@ -413,8 +413,8 @@ static const quantity *find_quantity(const quantity *list,int count,int taken,co
     return NULL;
 }
 static int not_a_quantity(const char *from,cotocoa_error *error)
-{ return ctco_fail(error,COTOCOA_INVALID,"what the simulation provides: not `grid NAME AXIS ...`, `rows NAME COLUMN ...` or `input NAME`: %.100s",from); }
-/* The number of lines `grid|rows NAME WORD ...` or `input NAME`, or a negative code. */
+{ return ctco_fail(error,COTOCOA_INVALID,"what the simulation provides: not `grid NAME AXIS ...`, `rows NAME COLUMN ...` or `input NAME [AXIS ...]`: %.100s",from); }
+/* The number of lines `grid|rows NAME WORD ...` or `input NAME [WORD ...]`, or a negative code. */
 static int read_quantities(const char *text,quantity **out,cotocoa_error *error)
 {
     int count=0; size_t lines=1;
@@ -429,7 +429,7 @@ static int read_quantities(const char *text,quantity **out,cotocoa_error *error)
                 q->form=length==4 && !memcmp(text,"grid",4) ? COTOCOA_GRID : length==4 && !memcmp(text,"rows",4) ? COTOCOA_ROWS : TAKEN;
                 if(q->form==TAKEN && (length!=5 || memcmp(text,"input",5))) return not_a_quantity(from,error);
             } else {
-                if(length>63 || n-2>=(q->form==COTOCOA_GRID ? 3 : q->form==COTOCOA_ROWS ? COTOCOA_MAX_COLUMNS : 0)) return not_a_quantity(from,error);
+                if(length>63 || n-2>=(q->form==COTOCOA_ROWS ? COTOCOA_MAX_COLUMNS : 3)) return not_a_quantity(from,error);
                 char *to=n==1 ? q->name : q->names[n-2]; memcpy(to,text,length); to[length]='\0';
             }
             text+=length; rest-=length;

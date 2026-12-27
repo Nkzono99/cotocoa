@@ -36,11 +36,10 @@ program table
   call get_environment_variable('COTOCOA_TEST_STOP', length=i)
   do s = 0, 9
     if (i > 0 .and. s == 5) error stop 'the simulation fails'
-    drive = -1
     call ctx%input('drive', drive, given, s)
-    if (given .neqv. driven) error stop 'a value without a program that gives it, or none with one'
     asked = int(s)/2*2
-    if (given .and. drive(1) /= 100*asked + max(0, asked - 3)) error stop 'not the value of this step, or from other data'
+    if (given .neqv. (driven .and. s == asked)) error stop 'a value without a program that gives it, or not at every second step'
+    if (driven .and. drive(1) /= 100*asked + max(0, asked - 3)) error stop 'not the value of this step, or from other data'
     id = [(3*rank + i, i=0, 2)]
     x = id + 0.5_c_double
     slow = -1

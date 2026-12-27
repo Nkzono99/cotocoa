@@ -129,7 +129,8 @@ ahead = 10
 const char *provides =
     "grid phi x y z\n"                  /* 格子：名前と軸 */
     "rows particles x y z vx id\n"      /* 行の表：名前と列 */
-    "input e0\n";                       /* 別のプログラムから受け取れる値：名前 */
+    "input e0\n"                        /* 別のプログラムから受け取れる値：名前 */
+    "input rho_ext x y z\n";            /* 格子の値なら、軸も書ける */
 cotocoa_export *table;
 
 if (cotocoa_export_read("simulation", json, provides, &table, &error) ||

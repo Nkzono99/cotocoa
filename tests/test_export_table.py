@@ -253,6 +253,7 @@ def test_values_that_the_simulation_takes():
     assert refused(settings, takes) == '[export] input 2 (viewer.wave -> e0): the simulation takes no value e0 from another program; it takes b0'
     assert refused(settings, PROVIDES).startswith('[export] input 1 (viewer.wave -> b0): ') and refused(settings, PROVIDES).endswith('it takes none')
     lines(settings, takes+'  input   e0  ')
+    lines(settings, takes+'input e0 x y z')
     # What it takes is not what it sends, whatever the names are.
     assert 'no quantity e0; it has phi, charge, particles' in refused(table({**PHI, 'from': 'e0'}), PROVIDES+'input e0')
     assert 'takes no value phi' in refused(table(PHI, inputs=[{**E0, 'to': 'phi'}]), takes)
@@ -260,7 +261,7 @@ def test_values_that_the_simulation_takes():
     assert 'no quantity phi; it has none' in refused(table(PHI), 'input e0')
 
 
-@pytest.mark.parametrize('provides', ['input', 'input e0 x', 'inputs e0', 'input '+'x'*64, 'phi x y z', 'grid', 'grid phi', 'grid phi x y z w', 'rows '+' '.join(f'c{i}' for i in range(34)), 'grid phi '+'x'*64])
+@pytest.mark.parametrize('provides', ['input', 'input e0 x y z w', 'inputs e0', 'input '+'x'*64, 'phi x y z', 'grid', 'grid phi', 'grid phi x y z w', 'rows '+' '.join(f'c{i}' for i in range(34)), 'grid phi '+'x'*64])
 def test_list_of_quantities(provides):
     assert 'what the simulation provides' in refused(table(PHI), provides)
 

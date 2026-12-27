@@ -800,7 +800,8 @@ int cotocoa_rows_needs(cotocoa_context *ctx,const char *name,int column,int *nee
 {
     int number,rc=ready(ctx,name,&number,error); if(rc) return rc;
     struct ctco_exports *x=ctx->exports; const port *q=&x->ports[number];
-    if(!needed || q->form!=COTOCOA_ROWS || column<0 || column>=q->column_count) return ctco_fail(error,COTOCOA_INVALID,"rows_needs %s: needs a port of rows and one of its columns",name);
+    /* Without a connection, the columns were not kept. */
+    if(!needed || q->form!=COTOCOA_ROWS || column<0 || (q->used && column>=q->column_count)) return ctco_fail(error,COTOCOA_INVALID,"rows_needs %s: needs a port of rows and one of its columns",name);
     *needed=0;
     for(int i=0;i<x->count;++i) {
         const export *e=&x->list[i]; if(e->port!=number || !e->active) continue;
