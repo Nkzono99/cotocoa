@@ -204,7 +204,8 @@ const char *cotocoa_incoming(const cotocoa_context *ctx, int index, int *buffer_
 /* Every rank calls this before the first receive if only rank 0 is to receive and
  * complete. The others get nothing, and only close. What one program publishes then
  * comes in the order in which it was sent; a frame that is there before an earlier
- * one waits in memory. Not for tasks. */
+ * one waits in memory, and counts as done for flush and close of the sender. Not
+ * for tasks. */
 int cotocoa_receive_alone(cotocoa_context *ctx, cotocoa_error *error);
 /* NULL or "*" receives any incoming port. Named receive requires all incoming
  * connections to use that port; it never silently skips queued messages. */

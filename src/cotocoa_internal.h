@@ -75,6 +75,7 @@ typedef struct {
     struct { char *data; size_t capacity; } *views;     /* consumer: the shared slots of each source rank */
     ctco_origin *origin;            /* and whether all ranks of the consumer know it */
     int described;
+    int64_t passed;                 /* the last look at the arrivals that found one that is not all here */
 } ctco_route;
 
 /* A frame whose notice rank 0 of the consumer has. It takes the shares as they come, and delivers other messages
@@ -104,6 +105,7 @@ struct cotocoa_context {
     uint64_t serial;
     int held;
     ctco_arrival *arrivals; int arrival_count, arrival_capacity;    /* in the order of their notices */
+    int64_t pass, passed[COTOCOA_MAX_PROGRAMS];                     /* looks at them, and the last that found one of a program */
     int *busy[COTOCOA_MAX_PROGRAMS];    /* groups that work on a task of this rank */
     char *near[COTOCOA_MAX_PROGRAMS];   /* groups whose first rank can read the memory of this one */
     int probe;                          /* file by which the others find that out */

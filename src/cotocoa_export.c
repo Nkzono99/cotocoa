@@ -1212,17 +1212,18 @@ void ctco_expect_frame(cotocoa_context *ctx,const ctco_notice *notice)
 }
 int ctco_next_frame(cotocoa_context *ctx,ctco_arrival *frame,int *news)
 {
+    int64_t pass=++ctx->pass;
     for(int i=0;i<ctx->arrival_count;++i) {
-        ctco_arrival *a=&ctx->arrivals[i]; int connection=a->notice.connection,later=0,held=0;
+        ctco_arrival *a=&ctx->arrivals[i]; ctco_route *r=&ctx->routes[a->notice.connection];
+        int64_t *program=&ctx->passed[ctx->plan.connections[a->notice.connection].producer];
         /* One connection after the other, and for rank 0 alone everything from one program in its order. */
-        for(int k=0;k<i && !later;++k) {
-            const ctco_arrival *before=&ctx->arrivals[k]; int earlier=before->notice.connection;
-            later=earlier==connection && !before->here;
-            held|=ctx->alone && ctx->plan.connections[earlier].producer==ctx->plan.connections[connection].producer;
+        int held=ctx->alone && *program==pass; *program=pass;
+        if(!a->here) {
+            if(r->passed==pass) continue;
+            if(definition_arrived(ctx,a->notice.connection))
+                a->here=a->notice.form==COTOCOA_ROWS ? rows_arrived(ctx,a,r->origin,news) : grid_arrived(ctx,a,r->origin,news);
+            if(!a->here) { r->passed=pass; continue; }
         }
-        if(later || (!a->here && !definition_arrived(ctx,connection))) continue;
-        ctco_origin *o=ctx->routes[connection].origin;
-        if(!a->here && !(a->here=a->notice.form==COTOCOA_ROWS ? rows_arrived(ctx,a,o,news) : grid_arrived(ctx,a,o,news))) continue;
         if(held) {
             /* The sender goes on already: the frame before may wait for a rank that waits for the sender. */
             if(!a->answered) { ctco_answer(ctx,&a->notice); a->answered=*news=1; }
