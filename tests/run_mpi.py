@@ -246,7 +246,7 @@ def inputs():
            failure="program sim does not take 'x'; it takes now, early, slow, unused, wave")
     for case, models in (('lag', 1), ('lag', 2), ('lag-ahead', 1), ('order', 1), ('order', 2), ('tasks', 1)):
         couple(f'inputs-out-of-step-{case}-{models}', out_of_step(case, models), input_order.CASES[case])
-    for mistake, reason in (('late', 'at step 1 it asks for step 3, whose time needs time_step'), ('undefined', 'input w: call define_input for it first')):
+    for mistake, reason in (('late', 'at step 1 it asks for step 0, whose time needs time_step'), ('undefined', 'input w: call define_input for it first')):
         connection = {**input_order.INPUT, 'every': 1+2*(mistake == 'late'), 'ahead': 2}
         couple(f'inputs-wrong-{mistake}', out_of_step(mistake, 1), [connection], failure=reason)
 
