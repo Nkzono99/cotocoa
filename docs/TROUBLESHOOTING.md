@@ -246,7 +246,7 @@ runtime:
 | `... waits for ..., which is not registered with each` | `app.on(関数)` の関数に `@app.each(...)` が付いていない |
 | `... on needs parentheses with what the method takes` | `@app.on` の後ろに `("ポート名")` がない |
 | `its processes did not register the same functions and classes in the same order` | 登録の順がプロセスごとに違う。集合（`set`）を回しながら登録していないか、プロセス番号で分けていないかを確かめる |
-| `frames of several ports can only be joined if each has one per step` | そろえて受け取るポートに、1ステップで2件以上届いた |
+| `frames of several ports can only be joined if each has one per step` | そろえて受け取るポートに、1ステップで2件以上届いた。1つのポートに2本以上つなぎ、その一部だけに `trigger` を付けたときも、届く順が前後してこのエラーになる |
 | `... come from different programs, whose steps cannot be joined` | 別々のプログラムから届くポートを、そろえて受け取ろうとした。1つのクラスで別々に受け取り、ステップ番号で組にする |
 | `port ... got step ... when 20 steps of ... had come after it` | そろえて受け取るポートの片方が、もう片方より大きく遅れて届いた。両方の接続に同じ `trigger` を付けるか、遅れるほうの接続の `buffer_slots` を増やす |
 | `cannot pickle ...`、`Can't get local object ...` | 関数や `finish` の戻り値が、pickleできないもの（開いたファイル、関数の中で定義した関数など）になっている。配列や数値にして返す |

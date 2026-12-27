@@ -9,6 +9,7 @@ number of processes, whenever the functions end.
 from __future__ import annotations
 
 from collections import deque
+from itertools import takewhile
 import pickle
 import sys
 
@@ -122,8 +123,9 @@ class App:
                 continue
             if hasattr(method, "_cotocoa_unused"):
                 raise TypeError(f'{cls.__name__}.{name}: on needs parentheses with what the method takes, such as on("port")')
-            # A method that replaces one of a parent class takes what that one took.
-            marks = (getattr(vars(c).get(name), "__func__", vars(c).get(name)) for c in cls.__mro__)
+            # A method that replaces one of a parent class takes what that one took, unless a class between them has None there.
+            replaced = takewhile(lambda m: m is not None, (vars(c)[name] for c in cls.__mro__ if name in vars(c)))
+            marks = (getattr(m, "__func__", m) for m in replaced)
             for sources in next((m._cotocoa_on for m in marks if hasattr(m, "_cotocoa_on")), ()):
                 if callable(sources[0]) and sources[0] not in self._functions:
                     raise ValueError(f"{cls.__name__}.{name} waits for {_name(sources[0])}, which is not registered with each")

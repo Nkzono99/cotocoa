@@ -55,6 +55,8 @@ def test_methods_of_parent_classes():
 
     assert app._methods(Parent) == [('first', ('a',)), ('second', ('b',)), ('third', ('c',))]
     assert app._methods(Child) == [('first', ('a',)), ('second', ('d',))]
+    again = type('Again', (Child,), {'third': lambda self, frame: None, 'first': lambda self, frame: None})
+    assert app._methods(again) == [('first', ('a',)), ('second', ('d',))]
     assert app._methods(type('Z', (Parent,), {'a': app.on('e')(lambda self, frame: None)}))[-1] == ('a', ('e',))
 
 
