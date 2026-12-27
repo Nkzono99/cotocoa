@@ -1,5 +1,6 @@
 """Static validation of a configuration and its translation to a plan; never initializes MPI."""
 from __future__ import annotations
+import ast
 from dataclasses import dataclass
 import math
 import os
@@ -64,7 +65,11 @@ def _integer(value, where, low=1, high=2**63-1):
 def _real(value, where):
     if isinstance(value, str) and re.fullmatch(r'[-+]?[0-9.]+[eE][-+]?[0-9]+', value):
         raise ConfigError(f'{where}: YAML reads {value} as a text; write it with a point and a sign, such as 1.0e+30')
-    if type(value) not in (int, float) or not math.isfinite(value):
+    try:
+        finite = type(value) in (int, float) and math.isfinite(value)
+    except OverflowError:
+        finite = False
+    if not finite:
         raise ConfigError(f'{where} must be a finite number')
     return value
 
@@ -98,9 +103,65 @@ def _names(value, where, most):
     return names
 
 
-def _selection(value, where, keyword):
+MAX_COMPARISONS, MAX_QUANTITIES = 64, 16
+_TOKENS = re.compile(r'(?:\s|[A-Za-z_][A-Za-z0-9_]*|[-+]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?(?![A-Za-z0-9_.])|[<>=!]=|[<>()\[\],=])*', re.ASCII)
+COMPARISONS = {ast.Eq: '==', ast.NotEq: '!=', ast.Lt: '<', ast.LtE: '<=', ast.Gt: '>', ast.GtE: '>='}
+
+
+def _subject(node, where, trigger):
+    """What is compared with numbers: `vz`, or `max(rho, z=[0, 4])` for a trigger. None if the node is neither."""
+    if not trigger:
+        return _name(node.id, where) if isinstance(node, ast.Name) else None
+    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in REDUCTIONS and
+            len(node.args) == 1 and isinstance(node.args[0], ast.Name) and len(node.keywords) <= 3 and
+            None not in (axes := [k.arg for k in node.keywords]) and len(set(axes)) == len(axes)):
+        return None
+    ranges = {k.arg: ast.literal_eval(k.value) for k in node.keywords}
+    _selection(ranges, where)
+    return f'{node.func.id}({", ".join([_name(node.args[0].id, where), *(f"{k}={v!r}" for k, v in ranges.items())])})'
+
+
+def _logic(node, where, trigger):
+    if isinstance(node, ast.BoolOp):
+        word = ' and ' if isinstance(node.op, ast.And) else ' or '
+        return '('+word.join(_logic(x, where, trigger) for x in node.values)+')'
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+        return 'not '+_logic(node.operand, where, trigger)
+    if isinstance(node, ast.Compare) and all(type(op) in COMPARISONS for op in node.ops):
+        sides, signs = [node.left, *node.comparators], [COMPARISONS[type(op)] for op in node.ops]
+        subjects = [_subject(x, where, trigger) for x in sides]
+        named = [x is not None for x in subjects]
+        if named in ([True, False], [False, True]) or (named == [False, True, False] and '!=' not in signs):
+            words = [s or repr(_real(ast.literal_eval(x), where)) for x, s in zip(sides, subjects)]
+            return ' '.join(w for pair in zip(words, [*signs, '']) for w in pair).strip()
+    raise ValueError(ast.unparse(node))
+
+
+def _condition(value, where, trigger=False):
+    """The text of a condition. Its grammar is a part of Python's, without comments and other things that the C reader has not."""
+    try:
+        if stray := value[_TOKENS.match(value).end():]:
+            raise ValueError(f'unexpected {(stray.split() or [stray])[0]!r}')
+        tree = ast.parse(' '.join(value.split()), mode='eval').body
+        text = _logic(tree, where, trigger)
+        nodes = list(ast.walk(tree))
+    except ConfigError:
+        raise
+    except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
+        example = 'max(rho, z=[0, 4]) > 3 and not min(phi) < -1' if trigger else 'vz > 0 and not (x < 10 or x > 50)'
+        raise ConfigError(f'{where} is not a condition such as "{example}": {exc}') from None
+    if sum(len(n.ops) for n in nodes if isinstance(n, ast.Compare)) > MAX_COMPARISONS:
+        raise ConfigError(f'{where} has more than {MAX_COMPARISONS} comparisons')
+    if len({_subject(n, where, trigger) for n in nodes if isinstance(n, ast.Call)}) > MAX_QUANTITIES:
+        raise ConfigError(f'{where} has more than {MAX_QUANTITIES} different quantities')
+    return text
+
+
+def _selection(value, where):
+    if isinstance(value, str):
+        return ['where '+_condition(value, where)]
     if not isinstance(value, dict):
-        raise ConfigError(f'{where} must map axis or column names to a value, [low, high] or [low, high, stride]')
+        raise ConfigError(f'{where} must map axis or column names to a value, [low, high] or [low, high, stride], or be a condition on columns')
     lines = []
     for name, chosen in value.items():
         _name(name, where)
@@ -111,7 +172,7 @@ def _selection(value, where, keyword):
             words += [_integer(x, f'{where}.{name} stride') for x in chosen[2:]]
         else:
             raise ConfigError(f'{where}.{name} must be a value, [low, high] or [low, high, stride]')
-        lines.append(' '.join([keyword, name, *map(repr, words)]))
+        lines.append(' '.join(['select', name, *map(repr, words)]))
     return lines
 
 
@@ -147,7 +208,7 @@ def extraction_lines(c, where):
     if 'dtype' in c:
         lines.append(f'dtype {_choice(c["dtype"], f"{where}.dtype", ("float64", "float32"))}')
     if 'selection' in c:
-        lines += _selection(c['selection'], f'{where}.selection', 'select')
+        lines += _selection(c['selection'], f'{where}.selection')
     if 'reduce' in c:
         reduce = c['reduce'] if isinstance(c['reduce'], dict) else {'op': c['reduce']}
         _keys(reduce, {'op', 'over'}, {'op'}, f'{where}.reduce')
@@ -164,15 +225,9 @@ def extraction_lines(c, where):
     if 'columns' in c:
         lines.append(' '.join(['columns', *_names(c['columns'], f'{where}.columns', 32)]))
     if 'trigger' in c:
-        t = c['trigger']
-        _keys(t, {'field', 'reduce', 'above', 'below', 'selection'}, {'field', 'reduce'}, f'{where}.trigger')
-        if ('above' in t) == ('below' in t):
-            raise ConfigError(f'{where}.trigger needs either above or below')
-        side = 'above' if 'above' in t else 'below'
-        lines.append(' '.join(['trigger', _name(t['field'], f'{where}.trigger.field'),
-                               _choice(t['reduce'], f'{where}.trigger.reduce', REDUCTIONS),
-                               side, repr(float(_real(t[side], f'{where}.trigger.{side}')))]))
-        lines += _selection(t.get('selection', {}), f'{where}.trigger.selection', 'trigger_select')
+        if not isinstance(c['trigger'], str):
+            raise ConfigError(f'{where}.trigger must be a condition such as "max(rho, z=[0, 4]) > 3 and not min(phi) < -1"')
+        lines.append('trigger '+_condition(c['trigger'], f'{where}.trigger', trigger=True))
     return lines
 
 

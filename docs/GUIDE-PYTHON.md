@@ -133,6 +133,9 @@ for message in ctx.receive("potential"):
 引数は自分の受信ポート名です。入力ポートが複数ある場合は、引数を省略して `ctx.receive()` とします
 （[複数の配列を受け取る](CONNECTIONS.md)）。
 
+受信側の `ranks` が2以上のときは、全プロセスに同じメッセージが届きます。全プロセスで同じループを回してください。
+ステップごとに別のプロセスで処理したいときは、[App](APP.md) を使うと、割り振りを書かずに済みます。
+
 ### 完了を通知する
 
 `with message:` のブロックを抜けるときに、完了通知が自動で行われます。
@@ -262,6 +265,7 @@ ctx.send("samples", field, step=10)
 | `ctx.open()`・`ctx.close()` | `with` を使わずに開閉する |
 | `ctx.comm` | 自分のプログラム（Taskの受信側では自分のグループ）のコミュニケータ |
 | `ctx.waited()` | このContextの呼び出しの中で、相手を待った時間の合計（秒） |
+| `ctx.ports()` | 自分の受信ポートのうち、接続のあるものの名前のリスト |
 | `ctx.receive(name=None)` | メッセージを受け取るイテレータ |
 | `ctx.tasks(operation=None)` | [Task](TASKS.md)を受け取るイテレータ。引数は自分の受信ポート名 |
 | `ctx.define(port, global_shape, *, offset, shape, dtype, axes, units, time_unit)` | 格子の量を登録する |
@@ -277,11 +281,13 @@ ctx.send("samples", field, step=10)
 | `message.complete()` | 完了を通知する（`with message:` を使えば不要） |
 | `message.column(name)` | 行の表の1つの列。識別列は `int64` |
 | `ticket.test()`・`ticket.wait()`・`ticket.release()` | 完了したか調べる・完了を待つ・控えを手放す |
+| `App`・`on` | [受け手を1つのプロセスのように書く](APP.md) |
 | `Assembler`・`Frame` | [分割された配列をまとめる](ASSEMBLY.md) |
 
 ## 次に読むもの
 
 - 断面、範囲、粒子などを取り出す → [計算中のデータを取り出す](EXPORT.md)
+- 受け手を複数のプロセスで動かす → [受け手を1つのプロセスのように書く](APP.md)
 - 複数の相手とつなぐ → [複数の配列・複数の相手とつなぐ](CONNECTIONS.md)
 - 独立した計算をワーカーへ割り振る → [計算をワーカーへ依頼する](TASKS.md)
 - 止まった・エラーが出た → [困ったとき](TROUBLESHOOTING.md)

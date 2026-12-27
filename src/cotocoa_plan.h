@@ -6,10 +6,13 @@
 #define COTOCOA_MAX_PROGRAMS 64
 #define COTOCOA_MAX_CONNECTIONS 256
 #define COTOCOA_MAX_POINTS 65536
+#define COTOCOA_MAX_COMPARISONS 64
+#define COTOCOA_MAX_TERMS (4*COTOCOA_MAX_COMPARISONS)   /* n comparisons, n-1 and/or, one not for each of these */
+#define COTOCOA_MAX_QUANTITIES 16
 enum { CTCO_PRODUCER = 0, CTCO_CONSUMER = 1 };
 enum { CTCO_STREAM = 0, CTCO_TASK = 1, CTCO_ALL = 0, CTCO_LATEST = 1 };
 enum { CTCO_NONE = 0, CTCO_MIN = 1, CTCO_MAX = 2, CTCO_SUM = 3, CTCO_MEAN = 4 };
-enum { CTCO_ABOVE = 1, CTCO_BELOW = 2 };
+enum { CTCO_EQUAL = 1, CTCO_DIFFERENT, CTCO_NOT_ABOVE, CTCO_NOT_BELOW, CTCO_BELOW, CTCO_ABOVE, CTCO_AND, CTCO_OR, CTCO_NOT };
 
 typedef struct {
     char name[64];
@@ -27,6 +30,28 @@ typedef struct {
     int fixed;              /* a single plane: the axis disappears from the result */
 } ctco_range;
 
+/* What a trigger compares: max(rho, z=[0, 4]) */
+typedef struct {
+    char port[64];
+    int reduce, range_count;
+    ctco_range ranges[3];
+} ctco_quantity;
+
+typedef struct {
+    int op;
+    char name[64];
+    int subject;            /* a column, known after define_rows, or a quantity */
+    double value;           /* what it is compared with */
+    int64_t first, last;    /* the integers for which the comparison holds (CTCO_DIFFERENT: does not hold) */
+} ctco_term;
+
+/* Comparisons joined by and, or, not: the terms are in the order in which a stack evaluates them. */
+typedef struct {
+    int comparison_count, term_count, quantity_count;
+    ctco_term terms[COTOCOA_MAX_TERMS];
+    ctco_quantity quantities[COTOCOA_MAX_QUANTITIES];
+} ctco_condition;
+
 /* What a connection extracts from what the program publishes. */
 typedef struct {
     int given;              /* any option was set: only publish may serve the connection */
@@ -34,16 +59,13 @@ typedef struct {
     int dtype;              /* 0: as published */
     int range_count;
     ctco_range ranges[COTOCOA_MAX_COLUMNS];
+    ctco_condition *where, *trigger;        /* NULL: none */
     int reduce, over_count;
     char over[3][64];
     int point_count, point_ndim;
     double (*points)[3];
     int column_count;
     char columns[COTOCOA_MAX_COLUMNS][64];
-    int trigger, trigger_reduce, trigger_range_count;
-    double threshold;
-    char trigger_port[64];
-    ctco_range trigger_ranges[3];
 } ctco_extract;
 
 typedef struct {
@@ -76,12 +98,12 @@ size_t ctco_itemsize(int dtype);
  *   every N / start STEP / stop STEP
  *   select NAME VALUE                  one plane
  *   select NAME LOW HIGH [STRIDE]
+ *   where CONDITION                    rows only: `vz > 0 and not (x < 10 or x > 50)`
  *   reduce min|max|sum|mean [AXIS ...]
  *   point X [Y [Z]]                    repeated
  *   columns NAME ... / sample N
  *   dtype float64|float32
- *   trigger PORT min|max|sum|mean above|below VALUE
- *   trigger_select NAME ...            as select
+ *   trigger CONDITION                  `max(rho, z=[0, 4]) > 3 and not min(phi) < -1`
  */
 int ctco_plan_parse(const char *text, ctco_plan *plan, cotocoa_error *error);
 void ctco_plan_free(ctco_plan *plan);

@@ -42,7 +42,8 @@ cotocoa: rank=2 program=analysis: receive: complete the previous message first
 | `points cannot be combined with selection, reduce or columns`・`give either points or line` | `points`・`line` と一緒に使えない項目を書いている |
 | `YAML reads 1e30 as a text` | 指数で書く数に、小数点と符号を付ける（`1.0e+30`） |
 | `stop is before start` | `stop` を `start` 以上にする。`start` の既定値は0 |
-| `trigger needs either above or below` | `trigger` の `above` と `below` は、どちらか1つだけ書く |
+| `is not a condition such as ...`・`not a selection such as ...` | 条件の文を読み取れない。[条件の書き方](EXPORT.md#条件の書き方)に合わせる。`trigger` で比べるのは `max(rho)` のような値で、`rho > 3` とは書けない |
+| `trigger must be a condition such as ...` | `trigger: {field: rho, reduce: max, above: 3}` は、`trigger: max(rho) > 3` と書く |
 | `latest requires at least two buffer_slots`・`trigger requires …` | `delivery: latest` や `trigger` の接続で `buffer_slots: 1` にしている |
 | `tasks deliver every array as it was submitted` | Taskの接続に、`delivery: latest` や取り出しの項目を書いている |
 | `a task port has one destination` | Taskの送信ポートに宛先が2つある |
@@ -56,8 +57,9 @@ cotocoa: rank=2 program=analysis: receive: complete the previous message first
 | `cotocoa run needs command and ranks` | プログラムの `command` か `ranks` を省いている。省けるのは[自分で起動する場合](RUNNING.md#cotocoa-runを使わずに起動する)だけ |
 | `--launcher slurm requires an existing Slurm allocation` | Slurmのジョブの外で実行している。ジョブスクリプトの中か、対話ジョブの中で実行する |
 | `run/probe must execute on compute resources, not a KUDPC login/transfer node` | KUDPCのログインノードで実行している。計算ノードで実行する |
-| `cotocoa-probe is not executable; build/install it or pass its explicit path` | `probe` で使うプログラムが見つからない。[ビルド](INSTALL.md)したか確認する。別の場所へインストールした場合は `PATH` に加えるか、`--probe` で指定する |
-| `cannot load libcotocoa; build with CMake or set COTOCOA_LIBRARY` | Pythonからライブラリを読み込めない。`build/libcotocoa.so` があるか確認する。別の場所にある場合は環境変数 `COTOCOA_LIBRARY` にパスを設定する |
+| `cotocoa-probe is not executable; build/install it or pass its explicit path` | `probe` で使うプログラムが見つからない。`pip install -e .` で入れた場合は、[ビルド](INSTALL.md#ソースからビルドする)したか確認する。別の場所にある場合は `PATH` に加えるか、`--probe` で指定する |
+| `... is a libcotocoa of another version than the Python package` | 環境変数 `COTOCOA_LIBRARY` が古いライブラリを指している。`unset COTOCOA_LIBRARY` で消す |
+| `cannot load libcotocoa; install cotocoa with pip, build it with CMake or set COTOCOA_LIBRARY` | Pythonからライブラリを読み込めない。メッセージの後半に理由が出る。`libmpi` が見つからないときは、インストールしたときと同じMPIの環境（モジュール）にする。`pip install -e .` で入れた場合は、`build/libcotocoa.so` があるか確認する |
 
 ### 起動直後のエラー
 
@@ -193,7 +195,8 @@ runtime:
 | メッセージ | 原因と対処 |
 | --- | --- |
 | `program ... does not provide '...'; it provides ...` | 接続の `from` のポート名が、送信側が `define` した名前にない。綴りを確認する |
-| `the trigger watches '...'` を含むもの | `trigger` の `field` の名前が、送信側が `define` した格子にない |
+| `the trigger watches '...'` を含むもの | `trigger` に書いた量の名前が、送信側が `define` した格子にない |
+| `a selection with and, or, not is for rows` | 格子の `selection` に条件の文を書いている。`{z: 16}` のように、軸ごとの範囲を書く |
 | `port ... is not defined` | `define` していない名前で `wants` や `publish` を呼んだ |
 | `port ... is defined twice` | 同じ名前を2回登録した |
 | `define every port before the first wants or publish` | 最初の `wants`・`publish` の後に登録した。すべて先に登録する |
@@ -233,6 +236,21 @@ runtime:
 | `message already completed` | 同じメッセージを2回完了通知した |
 | `receive requires the Context of a receiving program` | 送信側のプログラムで受信しようとした |
 | `copy_to: destination type or rank differs from the message` | （Fortran）`copy_to` に渡した配列の型か次元数が、届いた配列と違う。`selection` で断面にすると次元が1つ減る |
+
+### App
+
+| メッセージ | 原因と対処 |
+| --- | --- |
+| `nothing is connected to ...` | `app.each` や `app.on` に書いたポート名が、設定の `to` にない |
+| `no function or method takes ...` | 設定で届くことになっているポートを、どの関数もメソッドも受け取らない。受け取るものを登録するか、接続を消す |
+| `... waits for ..., which is not registered with each` | `app.on(関数)` の関数に `@app.each(...)` が付いていない |
+| `... on needs parentheses with what the method takes` | `@app.on` の後ろに `("ポート名")` がない |
+| `its processes did not register the same functions and classes in the same order` | 登録の順がプロセスごとに違う。集合（`set`）を回しながら登録していないか、プロセス番号で分けていないかを確かめる |
+| `frames of several ports can only be joined if each has one per step` | そろえて受け取るポートに、1ステップで2件以上届いた。1つのポートに2本以上つなぎ、その一部だけに `trigger` を付けたときも、届く順が前後してこのエラーになる |
+| `... come from different programs, whose steps cannot be joined` | 別々のプログラムから届くポートを、そろえて受け取ろうとした。1つのクラスで別々に受け取り、ステップ番号で組にする |
+| `port ... got step ... when 20 steps of ... had come after it` | そろえて受け取るポートの片方が、もう片方より大きく遅れて届いた。両方の接続に同じ `trigger` を付けるか、遅れるほうの接続の `buffer_slots` を増やす |
+| `cannot pickle ...`、`Can't get local object ...` | 関数や `finish` の戻り値が、pickleできないもの（開いたファイル、関数の中で定義した関数など）になっている。配列や数値にして返す |
+| `receive_alone: ... gets tasks` | `App` はTaskを受け取れない。[`ctx.tasks`](TASKS.md) を使う |
 
 ### Assembler
 

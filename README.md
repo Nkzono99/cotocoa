@@ -94,7 +94,7 @@ cotocoa run cotocoa.yaml --launcher mpiexec
 
 ## はじめる
 
-1. [インストール](docs/INSTALL.md) — ライブラリをビルドし、`cotocoa` コマンドを使えるようにする
+1. [インストール](docs/INSTALL.md) — Pythonで受け取るだけなら `MPICC=mpicc python -m pip install git+https://github.com/Nkzono99/cotocoa.git`。CやFortranから使うときは、ライブラリをビルドする
 2. [チュートリアル](docs/TUTORIAL.md) — 上の例を動かし、設定を変えて別のものを取り出す
 3. [計算中のデータを取り出す](docs/EXPORT.md) — 自分のシミュレーションに付けるための説明
 4. [しくみと用語](docs/CONCEPTS.md) — 受け渡しの流れと、守るべき約束の理由
@@ -109,6 +109,7 @@ cotocoa run cotocoa.yaml --launcher mpiexec
 | 断面・部分領域・最大値や平均・点や線の上の値を、計算中に取り出す | [計算中のデータを取り出す](docs/EXPORT.md) |
 | 粒子を、条件で選んだり間引いたりして取り出す | [粒子のような行の表](docs/EXPORT.md#粒子のような行の表) |
 | 値がしきい値を超えたときだけ取り出す | [条件が成り立ったとき](docs/EXPORT.md#条件が成り立ったときtrigger) |
+| 受け手を、プロセスの数を気にせずに書く（Python） | [受け手を1つのプロセスのように書く](docs/APP.md) |
 | 受け手が遅いとき、シミュレーションを待たせずに新しい値を渡す | [受信が追いつかないとき](docs/DELIVERY.md) |
 | 各プロセスの配列を、そのまま別々に送る | [しくみと用語](docs/CONCEPTS.md#3つの渡し方) |
 | 独立した計算を、空いているワーカーへ割り振る | [計算をワーカーへ依頼する](docs/TASKS.md) |
@@ -136,7 +137,7 @@ Pythonの `ctca4py`）も、そのまま使えます。
 [tnanri/cotocoa](https://github.com/tnanri/cotocoa) を基にした
 [Nkzono99/cotocoa](https://github.com/Nkzono99/cotocoa) です。
 高水準APIはこのリポジトリの `main` ブランチで提供しています。
-ライセンスは [LICENSE](LICENSE) を参照してください。
+ライセンスは、元のCoToCoAも、このリポジトリで加えた変更も [MIT](LICENSE) です。
 
 CoToCoAの開発者：Takeshi Nanri、Yuto Katoh、Keiichiro Fukazawa、Yohei Miyake、
 Kazuya Nakazawa、Jingde Zhow、Youhei Sunada、Haichao Zhao。

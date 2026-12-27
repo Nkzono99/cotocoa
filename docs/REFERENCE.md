@@ -54,6 +54,8 @@ Fortranの型名と手続き名は `ctca_` で始まりますが、従来APIの 
 | メッセージの型 | `type(ctca_message)` | `cotocoa_message *` | `Message` |
 | 受け取る | `ctx%receive` | `cotocoa_receive` | `ctx.receive` |
 | 全ポートから受け取る | `ctx%receive('*', ...)` | `cotocoa_receive(ctx, NULL, ...)` | `ctx.receive()` |
+| プロセス0だけで受け取る | — | `cotocoa_receive_alone` | [`App`](APP.md) |
+| 届くポートの名前 | — | `cotocoa_incoming` | `ctx.ports()` |
 | Taskを受け取る | `ctx%next_task` | `cotocoa_next_task` | `ctx.tasks` |
 | 配列を取り出す | `message%copy_to` | `cotocoa_message_view` | `message.array` |
 | 付随情報を取り出す | `message%step()` など | `cotocoa_message_metadata` | `message.step` など |
@@ -196,7 +198,7 @@ AssemblerのFrameでは、`shape` が `global_shape` と同じ、`offset` がす
 
 | 環境変数 | 用途 |
 | --- | --- |
-| `COTOCOA_LIBRARY` | Python APIが読み込む `libcotocoa.so` のパス。設定しない場合は、リポジトリの `build/` と標準のライブラリ検索先から探す |
+| `COTOCOA_LIBRARY` | Python APIが読み込む `libcotocoa.so` のパス。設定しない場合は、`pip` が一緒に入れたもの、リポジトリの `build/`、標準のライブラリ検索先の順に探す |
 | `COTOCOA_PLAN` | ライブラリが読む[plan](CONFIGURATION.md#planの書式)のファイルのパス。`cotocoa run` が自動で設定する。[自分で起動する場合](RUNNING.md#cotocoa-runを使わずに起動する)は利用者が設定する |
 | `COTOCOA_RUN_DIR` | 実行状態の記録先。`cotocoa run` が自動で設定する |
 

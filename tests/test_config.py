@@ -37,19 +37,20 @@ def test_extraction_becomes_plan_lines(config):
         "name": "slice", "delivery": "latest", "every": 100, "start": -5, "stop": 10**12, "dtype": "float32",
         "selection": {"x": [0, 128], "y": [0, 128, 2], "z": 64}, "reduce": {"op": "max", "over": ["y"]},
         "units": "arbitrary units", "axes": ["x"],
-        "trigger": {"field": "rho", "reduce": "mean", "below": 1e-30, "selection": {"x": -1}}})
+        "trigger": "mean(rho,x=-1)<1e-30 or not\n  (2 < max(rho, z=[0, 4]) and min(phi) >= -3)"})
     assert load_config(config).text().split("connection ")[1].splitlines() == [
         "slice", "from producer field", "to consumer field", "latest", "slots 2", "axes x", "units arbitrary units",
         "every 100", "start -5", "stop 1000000000000", "dtype float32", "select x 0 128", "select y 0 128 2", "select z 64",
-        "reduce max y", "trigger rho mean below 1e-30", "trigger_select x -1"]
+        "reduce max y", "trigger (mean(rho, x=-1) < 1e-30 or not (2 < max(rho, z=[0, 4]) and min(phi) >= -3))"]
 
 
 def test_mistakes_with_an_explanation(config):
     c = config["connections"][0]
-    c["trigger"] = {"field": "phi", "reduce": "max", "above": "1e30"}   # what YAML makes of 1e30
+    c["selection"] = {"x": [0, "1e30"]}   # what YAML makes of 1e30
     with pytest.raises(ConfigError, match=r"write it with a point and a sign, such as 1.0e\+30"):
         load_config(config)
-    c["buffer_slots"] = 1
+    del c["selection"]
+    c.update(buffer_slots=1, trigger="max(phi) > 1")
     with pytest.raises(ConfigError, match="trigger requires at least two buffer_slots"):
         load_config(config)
     del c["trigger"]
@@ -73,7 +74,7 @@ def test_line_and_points(config):
     ("typo", 1), ("selection", {"x": [1]}), ("selection", {"x": [1, 2, 0]}), ("selection", {"x": True}),
     ("selection", {"x y": 1}), ("selection", {"x": float("nan")}), ("selection", [1, 2]), ("reduce", "median"),
     ("points", [[1, 2], [1]]), ("points", []), ("line", {"from": [0], "to": [1], "count": 1}), ("columns", ["x", "x"]),
-    ("trigger", {"field": "phi", "reduce": "max"}), ("trigger", {"field": "phi", "reduce": "max", "above": 1, "below": 2}),
+    ("trigger", {"field": "phi", "reduce": "max", "above": 1}), ("trigger", "phi > 1"), ("trigger", "max(phi, x=[1]) > 1"), ("selection", "max(x) > 1"),
 ])
 def test_invalid_connection_rejected(config, key, value):
     config["connections"][0][key] = value

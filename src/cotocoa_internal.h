@@ -28,8 +28,8 @@ struct cotocoa_message {
     cotocoa_metadata metadata;
     void *data;
     int64_t *ids;           /* of rows that have them */
-    int completed, sender;  /* world rank that waits for `done` */
-    ctco_done done;
+    int completed, answered;    /* the sender knows that it may go on */
+    ctco_notice notice;
     ctco_origin *origin;    /* frames only */
 };
 
@@ -75,6 +75,7 @@ typedef struct {
     struct { char *data; size_t capacity; } *views;     /* consumer: the shared slots of each source rank */
     ctco_origin *origin;            /* and whether all ranks of the consumer know it */
     int described;
+    int64_t passed;                 /* the last look at the arrivals that found one that is not all here */
 } ctco_route;
 
 /* A frame whose notice rank 0 of the consumer has. It takes the shares as they come, and delivers other messages
@@ -82,6 +83,7 @@ typedef struct {
 typedef struct {
     ctco_notice notice;
     int begun, missing;             /* shares that have not come */
+    int here, answered;             /* all have come, and the sender knows */
     void *data;
     int64_t *ids, rows;
     int *counts;                    /* rows: values from each rank, -1 if not known */
@@ -93,6 +95,8 @@ struct cotocoa_context {
     ctco_route *routes;
     struct ctco_exports *exports;
     int role, program, rank, ranks, owns_mpi, ended, byes;
+    int listeners;          /* ranks that receive: all, or only rank 0 */
+    int alone;              /* receive_alone was called */
     MPI_Comm comm;          /* the program's own communicator, given to the user */
     MPI_Comm data_comm;     /* all ranks of the job */
     MPI_Comm agree_comm;    /* the program: agreement between its ranks */
@@ -101,6 +105,7 @@ struct cotocoa_context {
     uint64_t serial;
     int held;
     ctco_arrival *arrivals; int arrival_count, arrival_capacity;    /* in the order of their notices */
+    int64_t pass, passed[COTOCOA_MAX_PROGRAMS];                     /* looks at them, and the last that found one of a program */
     int *busy[COTOCOA_MAX_PROGRAMS];    /* groups that work on a task of this rank */
     char *near[COTOCOA_MAX_PROGRAMS];   /* groups whose first rank can read the memory of this one */
     int probe;                          /* file by which the others find that out */
@@ -156,6 +161,7 @@ void ctco_exports_check_unused(cotocoa_context *ctx);
 void ctco_exports_free(cotocoa_context *ctx);
 /* Rank 0 of a consumer: a notice, and the first frame of which every share is there. news: something came. */
 void ctco_expect_frame(cotocoa_context *ctx, const ctco_notice *notice);
+void ctco_answer(cotocoa_context *ctx, const ctco_notice *notice);
 int ctco_next_frame(cotocoa_context *ctx, ctco_arrival *frame, int *news);
 /* On all its ranks; `frame` counts on rank 0. */
 void ctco_deliver_frame(cotocoa_context *ctx, const ctco_notice *notice, const ctco_arrival *frame, cotocoa_message *message);
