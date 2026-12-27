@@ -248,7 +248,7 @@ runtime:
 | `its processes did not register the same functions and classes in the same order` | 登録の順がプロセスごとに違う。集合（`set`）を回しながら登録していないか、プロセス番号で分けていないかを確かめる |
 | `frames of several ports can only be joined if each has one per step` | そろえて受け取るポートに、1ステップで2件以上届いた |
 | `... come from different programs, whose steps cannot be joined` | 別々のプログラムから届くポートを、そろえて受け取ろうとした。1つのクラスで別々に受け取り、ステップ番号で組にする |
-| `port ... got step ... when 20 steps of ... had come after it` | そろえて受け取るポートの片方が、20ステップより遅れて届いた。両方の接続に同じ `trigger` を付ける |
+| `port ... got step ... when 20 steps of ... had come after it` | そろえて受け取るポートの片方が、もう片方より大きく遅れて届いた。両方の接続に同じ `trigger` を付けるか、遅れるほうの接続の `buffer_slots` を増やす |
 | `cannot pickle ...`、`Can't get local object ...` | 関数や `finish` の戻り値が、pickleできないもの（開いたファイル、関数の中で定義した関数など）になっている。配列や数値にして返す |
 | `receive_alone: ... gets tasks` | `App` はTaskを受け取れない。[`ctx.tasks`](TASKS.md) を使う |
 

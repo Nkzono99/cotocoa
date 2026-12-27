@@ -28,8 +28,8 @@ struct cotocoa_message {
     cotocoa_metadata metadata;
     void *data;
     int64_t *ids;           /* of rows that have them */
-    int completed, sender;  /* world rank that waits for `done` */
-    ctco_done done;
+    int completed, answered;    /* the sender knows that it may go on */
+    ctco_notice notice;
     ctco_origin *origin;    /* frames only */
 };
 
@@ -82,6 +82,7 @@ typedef struct {
 typedef struct {
     ctco_notice notice;
     int begun, missing;             /* shares that have not come */
+    int here, answered;             /* all have come, and the sender knows */
     void *data;
     int64_t *ids, rows;
     int *counts;                    /* rows: values from each rank, -1 if not known */
@@ -158,6 +159,7 @@ void ctco_exports_check_unused(cotocoa_context *ctx);
 void ctco_exports_free(cotocoa_context *ctx);
 /* Rank 0 of a consumer: a notice, and the first frame of which every share is there. news: something came. */
 void ctco_expect_frame(cotocoa_context *ctx, const ctco_notice *notice);
+void ctco_answer(cotocoa_context *ctx, const ctco_notice *notice);
 int ctco_next_frame(cotocoa_context *ctx, ctco_arrival *frame, int *news);
 /* On all its ranks; `frame` counts on rank 0. */
 void ctco_deliver_frame(cotocoa_context *ctx, const ctco_notice *notice, const ctco_arrival *frame, cotocoa_message *message);

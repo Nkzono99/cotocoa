@@ -92,7 +92,7 @@ def library():
         "rows_scan": ([ptr, text, C.c_int, C.c_int64, C.c_int64, err], C.c_int),
         "publish_rows": ([ptr, text, options, err], C.c_int),
         "receive": ([ptr, text, out, err], C.c_int),
-        "incoming": ([ptr, C.c_int], C.c_char_p),
+        "incoming": ([ptr, C.c_int, C.POINTER(C.c_int), *[C.POINTER(C.c_int64)]*3], C.c_char_p),
         "receive_alone": ([ptr, err], C.c_int),
         "next_task": ([ptr, text, out, err], C.c_int),
         "message_view": ([ptr, view, err], C.c_int),

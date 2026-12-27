@@ -600,6 +600,12 @@ char *ctco_view(cotocoa_context *ctx,int index,int source,int slot,int pid,int f
     }
     *capacity=bytes; return *data;
 }
+/* Tell the sender that this message is done, which lets it use the slot again. */
+void ctco_answer(cotocoa_context *ctx,const ctco_notice *n)
+{
+    ctco_done done={.connection=n->connection,.slot=n->slot,.sequence=n->sequence};
+    MPI_Send(&done,(int)sizeof(done),MPI_BYTE,ctx->plan.programs[ctx->plan.connections[n->connection].producer].first+n->source_rank,TAG_DONE,ctx->data_comm);
+}
 static int receive_impl(cotocoa_context *ctx,const char *name,int kind,cotocoa_message **out,cotocoa_error *error)
 {
     if(!ctx || ctx->role!=CTCO_CONSUMER || !out) return ctco_fail(error,COTOCOA_STATE,"receive requires the Context of a receiving program");
@@ -616,10 +622,11 @@ static int receive_impl(cotocoa_context *ctx,const char *name,int kind,cotocoa_m
     ctco_notice n; ctco_arrival frame={0}; double started=MPI_Wtime(),since=started,before=ctx->waited;
     while(ctx->rank==0) {
         int there=0; MPI_Status status;
+        if(!ctx->byes && !ctx->arrival_count) { n.connection=-1; break; }
         MPI_Iprobe(MPI_ANY_SOURCE,TAG_NOTICE,ctx->data_comm,&there,&status);
         if(there) {
             MPI_Recv(&n,(int)sizeof(n),MPI_BYTE,status.MPI_SOURCE,TAG_NOTICE,ctx->data_comm,MPI_STATUS_IGNORE);
-            if(n.connection<0) { if(!--ctx->byes) break; }
+            if(n.connection<0) --ctx->byes;
             else if(n.form==COTOCOA_ARRAY) break;
             else ctco_expect_frame(ctx,&n);
         }
@@ -640,8 +647,8 @@ static int receive_impl(cotocoa_context *ctx,const char *name,int kind,cotocoa_m
     *last=n.sequence;
     cotocoa_message *message=calloc(1,sizeof(*message));
     if(!message) ctco_fatal(ctx,"cannot allocate message for %s",c->name);
-    message->context=ctx; message->sender=a->first+n.source_rank;
-    message->done.connection=n.connection; message->done.slot=n.slot; message->done.sequence=n.sequence;
+    message->context=ctx; int sender=a->first+n.source_rank;
+    message->notice=n; message->answered=frame.answered;
     cotocoa_metadata *m=&message->metadata;
     m->step=n.step; m->sequence=n.sequence; m->source_rank=n.source_rank; m->has_time=n.has_time; m->time=n.time;
     m->dtype=n.dtype; m->ndim=n.ndim; m->form=n.form;
@@ -665,7 +672,7 @@ static int receive_impl(cotocoa_context *ctx,const char *name,int kind,cotocoa_m
             memcpy(message->data,from,bytes); ctco_mark_taken(from,n.sequence);
         } else if(ctx->rank==0) {
             MPI_Request request;
-            MPI_Irecv(message->data,(int)n.elements,ctco_mpi_type(n.dtype),message->sender,TAG_PAYLOAD+n.connection,ctx->data_comm,&request);
+            MPI_Irecv(message->data,(int)n.elements,ctco_mpi_type(n.dtype),sender,TAG_PAYLOAD+n.connection,ctx->data_comm,&request);
             ctco_wait_request(&request,"payload");
         }
         if(ctx->listeners>1) MPI_Bcast(message->data,(int)n.elements,ctco_mpi_type(n.dtype),0,ctx->comm);
@@ -674,11 +681,16 @@ static int receive_impl(cotocoa_context *ctx,const char *name,int kind,cotocoa_m
     ++ctx->received; ctco_status(ctx,"processing",NULL,0);
     return COTOCOA_OK;
 }
-const char *cotocoa_incoming(const cotocoa_context *ctx,int index)
+const char *cotocoa_incoming(const cotocoa_context *ctx,int index,int *buffer_slots,int64_t *start,int64_t *stop,int64_t *every)
 {
     if(ctx) for(int k=0;k<ctx->plan.connection_count;++k) {
         const ctco_connection *c=&ctx->plan.connections[k];
-        if(c->consumer==ctx->program && index--==0) return c->target_port;
+        if(c->consumer!=ctx->program || index--) continue;
+        if(buffer_slots) *buffer_slots=c->slots;
+        if(start) *start=c->extract.given ? c->extract.start : INT64_MIN;
+        if(stop) *stop=c->extract.stop;
+        if(every) *every=c->extract.every;
+        return c->target_port;
     }
     return NULL;
 }
@@ -708,7 +720,7 @@ int cotocoa_complete(cotocoa_message *m,cotocoa_error *e)
     if(m->completed) return ctco_fail(e,COTOCOA_STATE,"message already completed");
     cotocoa_context *ctx=m->context;
     if(ctx->listeners>1) MPI_Barrier(ctx->comm);
-    if(ctx->rank==0) MPI_Send(&m->done,(int)sizeof(m->done),MPI_BYTE,m->sender,TAG_DONE,ctx->data_comm);
+    if(ctx->rank==0 && !m->answered) ctco_answer(ctx,&m->notice);
     ++ctx->completed; ctco_status(ctx,"completed",NULL,0);
     ctx->active=NULL; m->context=NULL; m->completed=1; return COTOCOA_OK;
 }

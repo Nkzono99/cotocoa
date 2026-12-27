@@ -211,6 +211,10 @@ def app():
     for viewers, environment in ways:
         couple(f'app-{viewers}{"".join(environment)}', {
             'sim': (program('app', 'python', 'sim'), 2), 'viewer': (program('app', 'python', 'viewer'), viewers)}, connections, environment)
+    # Rank 0 goes on for more steps than there are slots before rank 1, which waits for it, gets to its share of `whole`.
+    for environment in ({}, {'COTOCOA_TEST_NO_SHARED_MEMORY': '1'}):
+        couple(f'app-ahead{"".join(environment)}', {'sim': (program('app_ahead', 'python', 'sim'), 2), 'viewer': (program('app_ahead', 'python', 'viewer'), 2)},
+               [{'from': 'sim.whole', 'to': 'viewer.whole', 'every': 10}, {'from': 'sim.part', 'to': 'viewer.part', 'selection': {'x': 0}}], environment)
     for viewers in (1, 3):
         for mistake, reason in (('unconnected', 'nothing is connected to nowhere'), ('function', 'RuntimeError: step 4'), ('object', 'RuntimeError: step 6'), ('port', 'no function or method takes now')):
             couple(f'app-wrong-{mistake}-{viewers}', {

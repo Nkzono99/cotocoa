@@ -9,15 +9,14 @@ number of processes, whenever the functions end.
 from __future__ import annotations
 
 from collections import deque
-import inspect
 import pickle
 import sys
 
 from .runtime import Context
 
 _WORK, _DONE, _FINISHED = 1, 2, 3
-# Steps for which a frame waits for those of other ports. A program sends a step of all its ports
-# before it goes on, but it may take some steps to find out whether a trigger is met.
+# Steps for which a frame waits for those of other ports. A program sends a step of all its ports before it
+# goes on, but it may go on for as many steps as they have buffer_slots before it knows whether a trigger is met.
 _WAIT = 20
 
 
@@ -47,9 +46,11 @@ def on(*sources):
 
 
 class _Join:
-    """Frames of several ports that belong to the same step."""
-    def __init__(self, ports):
+    """Frames of several ports that belong to the same step. `incoming`: port, buffer_slots and steps of the connections."""
+    def __init__(self, ports, incoming=()):
         self.ports, self.steps, self.last, self.source, self.given_up = ports, {}, {}, None, None
+        self.wait = max(_WAIT, 2+sum(slots for port, slots, _ in incoming if port in ports))
+        self.due = [due for p in ports if (due := [steps for port, _, steps in incoming if port == p])]
 
     def add(self, message):
         """All frames of the step of this one, once they are there."""
@@ -63,11 +64,13 @@ class _Join:
         self.source, self.last[port] = message.source, step
         # A port sends its steps in order: what it has not sent for an earlier step will not come.
         self.steps = {s: f for s, f in self.steps.items() if s >= step or port in f}
-        while len(self.steps) > _WAIT:
+        while len(self.steps) > self.wait:
             self.given_up = min(self.steps)
             del self.steps[self.given_up]
         if self.given_up is not None and step <= self.given_up:
-            raise RuntimeError(f"port {port} got step {step} when {_WAIT} steps of {' or '.join(p for p in self.ports if p != port)} had come after it")
+            raise RuntimeError(f"port {port} got step {step} when {self.wait} steps of {' or '.join(p for p in self.ports if p != port)} had come after it")
+        if not all(any(step in steps for steps in due) for due in self.due):
+            return None
         frames = self.steps.setdefault(step, {})
         frames[port] = message
         if len(frames) < len(self.ports):
@@ -113,7 +116,10 @@ class App:
 
     def _methods(self, cls):
         found = []
-        for name, method in inspect.getmembers(cls, callable):
+        for name in dict.fromkeys(name for c in reversed(cls.__mro__) for name in vars(c)):     # as they are written
+            method = getattr(cls, name, None)
+            if not callable(method):
+                continue
             if hasattr(method, "_cotocoa_unused"):
                 raise TypeError(f'{cls.__name__}.{name}: on needs parentheses with what the method takes, such as on("port")')
             # A method that replaces one of a parent class takes what that one took.
@@ -136,7 +142,10 @@ class App:
         # The processes refer to handlers by their number.
         known = [(_name(f), ports) for f, ports in self._functions.items()], \
             [(_name(cls), [(name, [s if isinstance(s, str) else _name(s) for s in sources]) for name, sources in methods]) for cls, _, _, methods in self._classes]
-        if context.comm.bcast(known) != known:
+        # Arguments may differ, such as the time of the start, but not trade places.
+        given = [repr(arguments) for _, *arguments, _ in self._classes]
+        first, theirs = context.comm.bcast((known, given))
+        if first != known or (theirs != given and sorted(theirs) == sorted(given)):
             raise RuntimeError(f"program {self.name}: its processes did not register the same functions and classes in the same order")
 
     def run(self):
@@ -280,8 +289,9 @@ class _Master:
         self.ranks = context.comm.Get_size()
         self.mail = _Mail(context.comm) if self.ranks > 1 else None
         self.process = _Process(app, 0, self.ranks, None)
-        self.functions = [_Join(ports) for ports in app._functions.values()]
-        self.methods = [(k, m, _Join(sources)) for k, (*_, methods) in enumerate(app._classes)
+        incoming = context._incoming()
+        self.functions = [_Join(ports, incoming) for ports in app._functions.values()]
+        self.methods = [(k, m, _Join(sources, incoming)) for k, (*_, methods) in enumerate(app._classes)
                         for m, (_, sources) in enumerate(methods) if isinstance(sources[0], str)]
         self.counts = [0]*len(self.functions)
         self.working = [0]*self.ranks           # frames whose functions a process has not finished

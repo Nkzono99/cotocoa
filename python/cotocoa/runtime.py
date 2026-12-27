@@ -95,12 +95,16 @@ class Context:
 
     def ports(self):
         """The ports of this program that something is connected to."""
+        return [port for port, _, _ in self._incoming()]
+
+    def _incoming(self):
+        """Port, buffer_slots and steps of every connection to this program."""
         self._require_open()
-        names, index = [], 0
-        while name := self._lib.cotocoa_incoming(self._handle, index):
-            names.append(name.decode())
-            index += 1
-        return names
+        found, slots, steps = [], C.c_int(), [C.c_int64() for _ in range(3)]
+        while name := self._lib.cotocoa_incoming(self._handle, len(found), C.byref(slots), *map(C.byref, steps)):
+            start, stop, every = (s.value for s in steps)
+            found.append((name.decode(), slots.value, range(start, stop+1, every)))
+        return found
 
     # -- sending arrays ------------------------------------------------------------
 

@@ -55,6 +55,7 @@ def test_methods_of_parent_classes():
 
     assert app._methods(Parent) == [('first', ('a',)), ('second', ('b',)), ('third', ('c',))]
     assert app._methods(Child) == [('first', ('a',)), ('second', ('d',))]
+    assert app._methods(type('Z', (Parent,), {'a': app.on('e')(lambda self, frame: None)}))[-1] == ('a', ('e',))
 
 
 def test_frames_of_one_step():
@@ -70,8 +71,39 @@ def test_the_other_port_may_never_come():
     assert join.add(frame('b', 999)) and not join.steps
     for s in range(1000, 1100):
         join.add(frame('a', s))
-    with pytest.raises(RuntimeError, match='port b got step 1000 when'):
+    with pytest.raises(RuntimeError, match='port b got step 1000 when 20 steps of a'):
         join.add(frame('b', 1000))
+
+
+def test_a_trigger_may_be_known_much_later():
+    """As many steps later as there are slots, and a step that the other port does not get waits for nothing."""
+    join = _Join(('a', 'b'), [('a', 64, range(0, 2**63)), ('b', 2, range(5, 2**63, 10)), ('c', 1000, range(1))])
+    for s in range(660):
+        assert not join.add(frame('a', s))
+    assert len(join.steps) == 66 and join.add(frame('b', 5)) and len(join.steps) == 65
+    for s in range(660, 700):
+        assert not join.add(frame('a', s))
+    with pytest.raises(RuntimeError, match='port b got step 15 when 68 steps of a'):
+        join.add(frame('b', 15))
+
+
+@pytest.mark.parametrize('mine, theirs, wrong', [
+    (['a', 'b'], ['b', 'a'], True), (['a', 'b'], ['a', 'b'], False), (['12:00:01', 'b'], ['12:00:02', 'b'], False)])
+def test_arguments_that_trade_places(mine, theirs, wrong):
+    """As from a loop over a set, whose order is another one in each process."""
+    def registered(arguments):
+        app = cotocoa.App('viewer')
+        for a in arguments:
+            app.register(type('C', (), {'add': app.on('p')(lambda self, frame: None)}), a)
+        return app
+    sent = []
+    registered(theirs)._check(SimpleNamespace(ports=lambda: ['p'], comm=SimpleNamespace(bcast=lambda x: sent.append(x) or x)))
+    context = SimpleNamespace(ports=lambda: ['p'], comm=SimpleNamespace(bcast=lambda x: sent[0]))
+    if wrong:
+        with pytest.raises(RuntimeError, match='in the same order'):
+            registered(mine)._check(context)
+    else:
+        registered(mine)._check(context)
 
 
 @pytest.mark.parametrize('second, reason', [

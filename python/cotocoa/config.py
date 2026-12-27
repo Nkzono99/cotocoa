@@ -141,7 +141,7 @@ def _condition(value, where, trigger=False):
     """The text of a condition. Its grammar is a part of Python's, without comments and other things that the C reader has not."""
     try:
         if stray := value[_TOKENS.match(value).end():]:
-            raise ValueError(f'unexpected {stray.split()[0]!r}')
+            raise ValueError(f'unexpected {(stray.split() or [stray])[0]!r}')
         tree = ast.parse(' '.join(value.split()), mode='eval').body
         text = _logic(tree, where, trigger)
         nodes = list(ast.walk(tree))
