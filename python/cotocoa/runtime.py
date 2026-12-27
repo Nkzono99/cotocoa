@@ -51,6 +51,7 @@ class Context:
         self.comm = None
         self._pins = []
         self._columns, self._axes, self._inputs, self._given = {}, {}, {}, set()
+        self._places = {}               # by connection: where the values of an input go
 
     def open(self):
         if self._used:
@@ -359,6 +360,9 @@ class Message:
             self._ids = which.value, np.ctypeslib.as_array(ids, (self.shape[0],)) if which.value >= 0 and self.shape[0] else np.empty(0, np.int64)
         self.coordinates = {}
         """Where on the producer's grid the frame was taken, or where the value of an input goes: positions in grid points per axis."""
+        if question and self.name in context._places:
+            self.coordinates = dict(context._places[self.name])
+            return
         for axis, name in enumerate(self.grid_axes):
             count = C.c_int64()
             _check(lib.cotocoa_message_positions(handle, axis, 0, None, C.byref(count), C.byref(error)), error)
@@ -367,6 +371,9 @@ class Message:
                 _check(lib.cotocoa_message_positions(handle, axis, count.value, values.ctypes.data_as(C.POINTER(C.c_double)),
                                                      C.byref(count), C.byref(error)), error)
                 self.coordinates[name] = values
+                values.flags.writeable = not question
+        if question:
+            context._places[self.name] = dict(self.coordinates)
 
     def column(self, name):
         """One column of a frame of rows; the ids of the rows come as int64, which array can only hold rounded."""
