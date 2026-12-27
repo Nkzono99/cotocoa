@@ -269,28 +269,38 @@ static int name_taken(const plan *p,const char *name)
     for(int i=0;i<p->count;++i) if(!strcmp(p->names[i],name)) return 1;
     return 0;
 }
-static int read_connection(plan *p,const value *c,int number)
+/* A name of the simulation, also written as SIMULATION.NAME. */
+static const char *own(const plan *p,const char *text)
+{ size_t n=strlen(p->program); return !strncmp(text,p->program,n) && text[n]=='.' ? text+n+1 : text; }
+/* PROGRAM.PORT of another program, and `mine`, which is ours: the program, or NULL if one is not, which `rule` says. */
+static const value *other(plan *p,const char *text,const char **port,const char *mine,const char *rule)
 {
-    snprintf(p->where,sizeof(p->where),"[export] connection %d",number);
-    if(c->type!=TABLE) return refuse(p,"connections must be written as [[export.connections]]");
-    if(!only(p,c,"","name from to every start stop selection reduce points line columns sample dtype trigger delivery buffer_slots units time_unit")) return 0;
-    const value *source=find(c,"from"),*target=find(c,"to"),*v;
-    if(!source || source->type!=STRING || !target || target->type!=STRING) return refuse(p,"needs from (a quantity) and to (program.port)");
-    const char *from=source->text,*to=target->text,*port=strchr(to,'.'); size_t n=strlen(p->program),program=port ? (size_t)(port++-to) : 0;
-    snprintf(p->where,sizeof(p->where),"[export] connection %d (%.90s -> %.90s)",number,from,to);
-    if(!strncmp(from,p->program,n) && from[n]=='.') from+=n+1;
-    if(!ctco_is_name(from) || !program || !ctco_is_name(port)) return refuse(p,"from is a quantity and to is program.port");
-    for(v=p->programs->first;v && (strlen(v->key)!=program || memcmp(v->key,to,program));v=v->next) {}
-    if(!v) return refuse(p,"there is no [export.programs.%.*s]",(int)program,to);
-
+    *port=strchr(text,'.'); size_t n=*port ? (size_t)((*port)++-text) : 0;
+    if(!ctco_is_name(mine) || !n || !ctco_is_name(*port)) { refuse(p,"%s",rule); return NULL; }
+    for(const value *v=p->programs->first;v;v=v->next) if(strlen(v->key)==n && !memcmp(v->key,text,n)) return v;
+    refuse(p,"there is no [export.programs.%.*s]",(int)n,text); return NULL;
+}
+/* The line that begins a connection. Without a name it has that of the port, with a number if it is taken. */
+static int begin(plan *p,const value *c,const char *port)
+{
     char name[80]; const value *given=find(c,"name");
     if(given && (given->type!=STRING || !ctco_is_name(given->text) || name_taken(p,given->text)))
         return refuse(p,"name must be a name of at most 63 characters that no other connection has");
     snprintf(name,sizeof(name),given ? "%s" : "%.58s",given ? given->text : port);
     for(int i=2;!given && name_taken(p,name);++i) snprintf(name,sizeof(name),"%.58s_%d",port,i);
-    strcpy(p->names[p->count++],name);
-
-    add(p,"connection %s\nfrom %s %s\nto %s %s\n",name,p->program,from,v->key,port);
+    strcpy(p->names[p->count++],name); add(p,"connection %s\n",name); return 1;
+}
+static int read_connection(plan *p,const value *c,int number)
+{
+    snprintf(p->where,sizeof(p->where),"[export] connection %d",number);
+    if(c->type!=TABLE) return refuse(p,"connections must be written as [[export.connections]]");
+    if(!only(p,c,"","name from to every start stop selection reduce points line columns sample dtype trigger delivery buffer_slots units time_unit")) return 0;
+    const value *source=find(c,"from"),*target=find(c,"to"),*v; const char *port;
+    if(!source || source->type!=STRING || !target || target->type!=STRING) return refuse(p,"needs from (a quantity) and to (program.port)");
+    snprintf(p->where,sizeof(p->where),"[export] connection %d (%.90s -> %.90s)",number,source->text,target->text);
+    const char *from=own(p,source->text);
+    if(!(v=other(p,target->text,&port,from,"from is a quantity and to is program.port")) || !begin(p,c,port)) return 0;
+    add(p,"from %s %s\nto %s %s\n",p->program,from,v->key,port);
     /* A connection with a schedule has to name a quantity that the simulation provides. */
     if(!find(c,"every")) add(p,"every 1\n");
     static const struct { const char *key,*keyword; int type; } copied[]={{"every","every",NUMBER},{"start","start",NUMBER},{"stop","stop",NUMBER},
@@ -311,6 +321,21 @@ static int read_connection(plan *p,const value *c,int number)
         phrase(p,"trigger",v->text);
     }
     return 1;
+}
+/* A value that the simulation takes from another program. */
+static int read_input(plan *p,const value *c,int number)
+{
+    snprintf(p->where,sizeof(p->where),"[export] input %d",number);
+    if(c->type!=TABLE) return refuse(p,"inputs must be written as [[export.inputs]]");
+    if(!only(p,c,"","name from to every ahead")) return 0;
+    const value *source=find(c,"from"),*target=find(c,"to"),*v; const char *port;
+    if(!source || source->type!=STRING || !target || target->type!=STRING)
+        return refuse(p,"needs from (program.port) and to (a value that the simulation takes)");
+    snprintf(p->where,sizeof(p->where),"[export] input %d (%.90s -> %.90s)",number,source->text,target->text);
+    const char *to=own(p,target->text);
+    if(!(v=other(p,source->text,&port,to,"from is program.port and to is a value that the simulation takes")) || !begin(p,c,to)) return 0;
+    add(p,"from %s %s\nto %s %s\ninput\n",v->key,port,p->program,to);
+    return line(p,c,"every","every",NUMBER) && line(p,c,"ahead","ahead",NUMBER);
 }
 
 static int by_name(const void *a,const void *b)
@@ -341,32 +366,55 @@ static int read_programs(plan *p,const value *programs,cotocoa_export *x)
     }
     return 1;
 }
+static const struct { const char *key,*kind; int (*read)(plan *,const value *,int); } entries[]=
+    {{"connections","connection",read_connection},{"inputs","input",read_input}};       /* in the order of the plan */
+/* For messages: the entry that this connection of the plan was, counted from 1. */
+static void locate(plan *p,const value *settings,int number)
+{
+    strcpy(p->where,"[export]");
+    for(int k=0,i=0;k<2;++k) {
+        const value *list=find(settings,entries[k].key); int in_list=0;
+        for(const value *c=list ? list->first : NULL;c;c=c->next) if(++in_list,++i==number)
+            snprintf(p->where,sizeof(p->where),"[export] %s %d (%.90s -> %.90s)",entries[k].kind,in_list,find(c,"from")->text,find(c,"to")->text);
+    }
+}
 static int read_settings(plan *p,const value *settings,cotocoa_export *x)
 {
     strcpy(p->where,"[export]");
     if(settings->type!=TABLE) return refuse(p,"must be a table");
-    if(!only(p,settings,"","programs connections timeout_seconds")) return 0;
+    if(!only(p,settings,"","programs connections inputs timeout_seconds")) return 0;
     add(p,"COTOCOA_PLAN 1\n"); if(!line(p,settings,"timeout_seconds","timeout",NUMBER)) return 0;
     add(p,"program %s\n",p->program);
     if(!read_programs(p,find(settings,"programs"),x)) return 0;
-    const value *connections=find(settings,"connections"); int number=0; strcpy(p->where,"[export]");
-    if(!connections || connections->type!=LIST || !connections->count) return refuse(p,"needs at least one [[export.connections]]");
-    if(connections->count>COTOCOA_MAX_CONNECTIONS) return refuse(p,"at most %d connections",COTOCOA_MAX_CONNECTIONS);
-    if(!(p->names=calloc((size_t)connections->count,sizeof(*p->names)))) { p->no_memory=1; return 1; }
-    for(const value *c=connections->first;c;c=c->next) if(!read_connection(p,c,++number)) return 0;
+    const value *lists[2]; int count=0; strcpy(p->where,"[export]");
+    for(int k=0;k<2;++k) if((lists[k]=find(settings,entries[k].key))) {
+        if(lists[k]->type!=LIST || !lists[k]->count) return refuse(p,"%s needs at least one [[export.%s]]",entries[k].key,entries[k].key);
+        if(lists[k]->count>COTOCOA_MAX_CONNECTIONS || (count+=lists[k]->count)>COTOCOA_MAX_CONNECTIONS)
+            return refuse(p,"at most %d connections and inputs",COTOCOA_MAX_CONNECTIONS);
+    }
+    if(!count) return refuse(p,"needs at least one [[export.connections]] or [[export.inputs]]");
+    if(!(p->names=calloc((size_t)count,sizeof(*p->names)))) { p->no_memory=1; return 1; }
+    for(int k=0;k<2;++k) {
+        int number=0;
+        for(const value *c=lists[k] ? lists[k]->first : NULL;c;c=c->next) if(!entries[k].read(p,c,++number)) return 0;
+    }
     return 1;
 }
 
 /* ---- the quantities of the simulation -------------------------------------------------- */
 
+enum { TAKEN=-1 };                      /* beside COTOCOA_GRID and COTOCOA_ROWS: a value that the simulation takes */
 typedef struct { char name[64], names[COTOCOA_MAX_COLUMNS][64]; int form, count; } quantity;
 
-static const quantity *find_quantity(const quantity *list,int count,const char *name)
+/* taken: among the values that the simulation takes, else among what it sends. */
+static const quantity *find_quantity(const quantity *list,int count,int taken,const char *name)
 {
-    for(int i=0;i<count;++i) if(!strcmp(list[i].name,name)) return &list[i];
+    for(int i=0;i<count;++i) if((list[i].form==TAKEN)==taken && !strcmp(list[i].name,name)) return &list[i];
     return NULL;
 }
-/* The number of lines `grid|rows NAME WORD ...`, or a negative code. */
+static int not_a_quantity(const char *from,cotocoa_error *error)
+{ return ctco_fail(error,COTOCOA_INVALID,"what the simulation provides: not `grid NAME AXIS ...`, `rows NAME COLUMN ...` or `input NAME`: %.100s",from); }
+/* The number of lines `grid|rows NAME WORD ...` or `input NAME`, or a negative code. */
 static int read_quantities(const char *text,quantity **out,cotocoa_error *error)
 {
     int count=0; size_t lines=1;
@@ -376,35 +424,41 @@ static int read_quantities(const char *text,quantity **out,cotocoa_error *error)
         quantity *q=&list[count]; int n=0; size_t rest=strcspn(text,"\n"); const char *from=text;
         for(;;++n) {
             size_t gap=strspn(text," "); text+=gap<rest ? gap : rest; rest-=gap<rest ? gap : rest; if(!rest) break;
-            size_t length=strcspn(text," \n"); int grid=length==4 && !memcmp(text,"grid",4),rows=length==4 && !memcmp(text,"rows",4);
-            char *to=n==1 ? q->name : q->names[n<2 ? 0 : n-2];
-            if(!n ? !grid && !rows : length>63 || n-2>=(q->form==COTOCOA_GRID ? 3 : COTOCOA_MAX_COLUMNS))
-                return ctco_fail(error,COTOCOA_INVALID,"what the simulation provides: not `grid NAME AXIS ...` or `rows NAME COLUMN ...`: %.100s",from);
-            if(!n) q->form=grid ? COTOCOA_GRID : COTOCOA_ROWS; else { memcpy(to,text,length); to[length]='\0'; }
+            size_t length=strcspn(text," \n");
+            if(!n) {
+                q->form=length==4 && !memcmp(text,"grid",4) ? COTOCOA_GRID : length==4 && !memcmp(text,"rows",4) ? COTOCOA_ROWS : TAKEN;
+                if(q->form==TAKEN && (length!=5 || memcmp(text,"input",5))) return not_a_quantity(from,error);
+            } else {
+                if(length>63 || n-2>=(q->form==COTOCOA_GRID ? 3 : q->form==COTOCOA_ROWS ? COTOCOA_MAX_COLUMNS : 0)) return not_a_quantity(from,error);
+                char *to=n==1 ? q->name : q->names[n-2]; memcpy(to,text,length); to[length]='\0';
+            }
             text+=length; rest-=length;
         }
         text+=*text=='\n'; if(!n) continue;
-        if(n<3) return ctco_fail(error,COTOCOA_INVALID,"what the simulation provides: not `grid NAME AXIS ...` or `rows NAME COLUMN ...`: %.100s",from);
+        if(n<(q->form==TAKEN ? 2 : 3)) return not_a_quantity(from,error);
         q->count=n-2; ++count;
     }
     return count;
 }
-static int unknown(plan *p,const quantity *list,int count,const char *what,const char *name)
+static int unknown(plan *p,const quantity *list,int count,int taken,const char *what,const char *name)
 {
-    char all[384]; size_t n=0; all[0]='\0';
-    for(int i=0;i<count && n<sizeof(all);++i) n+=(size_t)snprintf(all+n,sizeof(all)-n,"%s%s",i ? ", " : "",list[i].name);
-    return refuse(p,"%sthe simulation has no quantity %s; it has %s",what,name,all);
+    char all[384]="none"; size_t n=0;
+    for(int i=0;i<count && n<sizeof(all);++i) if((list[i].form==TAKEN)==taken)
+        n+=(size_t)snprintf(all+n,sizeof(all)-n,"%s%s",n ? ", " : "",list[i].name);
+    return refuse(p,taken ? "%sthe simulation takes no value %s from another program; it takes %s" : "%sthe simulation has no quantity %s; it has %s",what,name,all);
 }
-static int check_quantities(plan *p,const ctco_plan *read,const quantity *list,int count)
+static int check_quantities(plan *p,const value *settings,const ctco_plan *read,const quantity *list,int count)
 {
     for(int i=0;i<read->connection_count;++i) {
         const ctco_connection *c=&read->connections[i]; const ctco_condition *t=c->extract.trigger; char reason[512];
-        snprintf(p->where,sizeof(p->where),"[export] connection %d (%s -> %s.%s)",i+1,c->source_port,read->programs[c->consumer].name,c->target_port);
-        const quantity *q=find_quantity(list,count,c->source_port);
-        if(!q) return unknown(p,list,count,"",c->source_port);
+        /* In the plan as it was read, the source of an input is the simulation, which asks for it. */
+        int taken=c->kind==CTCO_INPUT; const quantity *q=find_quantity(list,count,taken,c->source_port);
+        locate(p,settings,i+1);
+        if(!q) return unknown(p,list,count,taken,"",c->source_port);
+        if(taken) continue;
         if(!ctco_check_source(c,q->form,(const char (*)[64])q->names,q->count,reason,sizeof(reason))) return refuse(p,"%s",reason);
         for(int k=0;t && k<t->quantity_count;++k) {
-            if(!(q=find_quantity(list,count,t->quantities[k].port))) return unknown(p,list,count,"trigger: ",t->quantities[k].port);
+            if(!(q=find_quantity(list,count,0,t->quantities[k].port))) return unknown(p,list,count,0,"trigger: ",t->quantities[k].port);
             if(!ctco_check_watched(&t->quantities[k],q->form,(const char (*)[64])q->names,q->count,reason,sizeof(reason))) return refuse(p,"trigger: %s",reason);
         }
     }
@@ -423,12 +477,10 @@ int cotocoa_export_read(const char *program,const char *settings,const char *pro
     else if(provides && (known=read_quantities(provides,&quantities,error))<0) rc=known;
     else if(read_settings(&p,all,x) && !p.no_memory) {
         if(ctco_plan_parse(p.text,&read,NULL)) {
-            const char *reason=read.failure.reason; int number=0; strcpy(p.where,"[export]");
-            for(const value *c=find(all,"connections")->first;c;c=c->next) if(++number==read.failure.connection)
-                snprintf(p.where,sizeof(p.where),"[export] connection %d (%.90s -> %.90s)",number,find(c,"from")->text,find(c,"to")->text);
+            const char *reason=read.failure.reason; locate(&p,all,read.failure.connection);
             if(!read.failure.line[0]) refuse(&p,"%s",reason);
             else refuse(&p,"%s: %s",strcmp(reason,"invalid line") ? reason : "not valid",read.failure.line);
-        } else if(!provides || check_quantities(&p,&read,quantities,known)) {
+        } else if(!provides || check_quantities(&p,all,&read,quantities,known)) {
             x->plan=p.text; p.text=NULL; *out=x; x=NULL; rc=COTOCOA_OK;
         }
     }

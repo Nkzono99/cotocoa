@@ -287,6 +287,15 @@ def launch():
     table['connections'][0]['columns'] = ['id', 'fast']
     execute('launch-export-table-wrong', [*start, '4', str(BUILD/'tests/table_fortran')], {'COTOCOA_TEST_TABLE': json.dumps(table)},
             failure="[export] connection 1 (cells -> first.slow): cells has no column 'fast'; it has id, x, slow")
+    # A program that gives a value, and sees what the simulation sends.
+    giver = {'programs': {'model': {'command': f'{viewer} model'}}, 'connections': [{'from': 'wave', 'to': 'model.wave'}],
+             'inputs': [{'from': 'model.drive', 'to': 'sim.drive', 'every': 2, 'ahead': 3}]}
+    text = execute('launch-export-table-input', [*start, '4', str(BUILD/'tests/table_fortran')],
+                   {'COTOCOA_TEST_TABLE': json.dumps(giver), 'COTOCOA_TEST_DRIVE': '1'})
+    assert 'PASS model' in text, text
+    giver['inputs'][0]['to'] = 'drove'
+    execute('launch-export-table-input-wrong', [*start, '4', str(BUILD/'tests/table_fortran')], {'COTOCOA_TEST_TABLE': json.dumps(giver)},
+            failure='[export] input 1 (model.drive -> drove): the simulation takes no value drove from another program; it takes drive')
     # The receivers wait for a simulation that has gone, and this launcher does not end them.
     execute('launch-export-table-stop', ['srun', '--kill-on-bad-exit=0', '-n', '6', str(BUILD/'tests/table_fortran')],
             {**env_table, 'COTOCOA_TEST_STOP': '1'}, failure='program=sim: the program ended before it closed its context', timeout=60)

@@ -5,6 +5,27 @@ import numpy as np
 from cotocoa import Context
 
 name = sys.argv[1]
+if name == 'model':
+    import cotocoa
+    app = cotocoa.App(name)
+
+    @app.register
+    class Model:
+        def __init__(self):
+            self.seen = 0
+
+        @app.on('wave')
+        def see(self, frame):
+            assert frame.step == self.seen
+            self.seen += 1
+
+        @app.provide('drive')
+        def drive(self, now):
+            return 100.0*now.step+self.seen
+
+    app.run()
+    print('PASS', name, flush=True)
+    sys.exit()
 # Steps and values of each port. `some` reads the column that is slow to evaluate, but does not take it.
 expected = {
     'first': {'slow': (range(0, 10, 4), lambda x, s: np.c_[100*x+s]), 'some': (range(0, 10, 3), lambda x, s: np.c_[x[100*x+s > 450]])},

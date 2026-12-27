@@ -15,6 +15,7 @@ checker = Path(__file__).resolve().parents[1]/'build/tests/exportcheck'
 pytestmark = pytest.mark.skipif(not checker.exists(), reason='build native exportcheck first')
 VIEWER = {'viewer': {'command': 'python viewer.py'}}
 PHI = {'from': 'phi', 'to': 'viewer.plane'}
+E0 = {'from': 'viewer.wave', 'to': 'e0'}
 PROVIDES = 'grid phi x y z\ngrid charge element\n\nrows particles x vx id\n'
 
 
@@ -72,6 +73,23 @@ def test_options(options, expected):
     plan = lines(table({**PHI, **options}))[1]
     assert plan[2] == f'connection {options.get("name", "plane")}'
     assert plan[5:] == expected
+
+
+def test_inputs():
+    """Values that go the other way, beside the connections or alone."""
+    head = ['program sim', 'program viewer 1']
+    given = ['from viewer wave', 'to sim e0', 'input']
+    assert lines({'programs': VIEWER, 'inputs': [E0]}) == (1, [*head, 'connection e0', *given])
+    e0 = {**E0, 'to': 'sim.e0', 'every': 10, 'ahead': 20}
+    sent = ['connection plane', 'from sim phi', 'to viewer plane', 'every 1']
+    assert lines(table(PHI, inputs=[e0]), PROVIDES+'input e0')[1] == [*head, *sent, 'connection e0', *given, 'every 10', 'ahead 20']
+    # One set of names for both.
+    plan = lines(table({**PHI, 'to': 'viewer.e0'}, inputs=[E0, {**E0, 'to': 'b0', 'name': 'mine'}]))[1]
+    assert [line for line in plan if line.startswith('connection')] == ['connection e0', 'connection e0_2', 'connection mine']
+    # The same plan as from `cotocoa run`, whose lines have the defaults.
+    entries = [PHI, {**e0, 'kind': 'input'}]
+    theirs = load_config({'programs': {'sim': {}, 'viewer': {'ranks': 1}}, 'connections': [{**c, **{k: f'sim.{c[k]}' for k in ('from', 'to') if '.' not in c[k]}} for c in entries]})
+    assert lines(table(PHI, inputs=[e0]))[1][-6:] == theirs.text().splitlines()[-6:]
 
 
 def test_last_point_of_a_line():
@@ -178,6 +196,22 @@ ERRORS = [
     (table({**PHI, 'selection': 'x > 1 or '*600+'x > 1'}), 'line too long'),
     (table(*[PHI]*257), 'at most 256 connections'),
     (table(PHI, programs={f'p{i}': {} for i in range(64)}), 'at most 63 programs'),
+    (table(*[PHI]*200, inputs=[E0]*57), 'at most 256 connections and inputs'),
+    (table(PHI, inputs=[]), '[export]: inputs needs at least one [[export.inputs]]'),
+    (table(PHI, inputs=E0), '[export]: inputs needs at least one [[export.inputs]]'),
+    (table(inputs=[E0]), '[export]: connections needs at least one [[export.connections]]'),
+    (table(PHI, inputs=[1]), '[export] input 1: inputs must be written as [[export.inputs]]'),
+    (table(PHI, inputs=[E0, {**E0, 'start': 3}]), '[export] input 2: unknown key start (known: name from to every ahead)'),
+    (table(PHI, inputs=[{'to': 'e0'}]), '[export] input 1: needs from (program.port) and to'),
+    (table(PHI, inputs=[{**E0, 'from': 'wave'}]), '[export] input 1 (wave -> e0): from is program.port'),
+    (table(PHI, inputs=[{**E0, 'to': 'viewer.e0'}]), 'to is a value that the simulation takes'),
+    (table(PHI, inputs=[{**E0, 'to': 'e0\nprogram extra 4', 'name': 'a'}]), 'to is a value that the simulation takes'),
+    (table(PHI, inputs=[{**E0, 'from': 'model.wave'}]), 'there is no [export.programs.model]'),
+    (table(PHI, inputs=[{**E0, 'name': 'plane'}]), 'that no other connection has'),
+    (table(PHI, PHI, inputs=[{**E0, 'to': 'b0'}, {**E0, 'ahead': 4001}]), '[export] input 2 (viewer.wave -> e0): not valid: ahead 4001'),
+    (table(PHI, inputs=[{**E0, 'every': 0}]), 'not valid: every 0'),
+    (table(PHI, inputs=[{**E0, 'ahead': '3'}]), 'ahead must be a number'),
+    (table(PHI, inputs=[E0, {**E0, 'from': 'viewer.other'}]), '[export] input 2 (viewer.other -> e0): an input has one source'),
 ]
 
 
@@ -214,7 +248,19 @@ def test_quantities_of_the_simulation(options, reason):
         lines(settings, PROVIDES)
 
 
-@pytest.mark.parametrize('provides', ['phi x y z', 'grid', 'grid phi', 'grid phi x y z w', 'rows '+' '.join(f'c{i}' for i in range(34)), 'grid phi '+'x'*64])
+def test_values_that_the_simulation_takes():
+    settings, takes = table(PHI, inputs=[{**E0, 'to': 'b0'}, E0]), PROVIDES+'input b0\n'
+    assert refused(settings, takes) == '[export] input 2 (viewer.wave -> e0): the simulation takes no value e0 from another program; it takes b0'
+    assert refused(settings, PROVIDES).startswith('[export] input 1 (viewer.wave -> b0): ') and refused(settings, PROVIDES).endswith('it takes none')
+    lines(settings, takes+'  input   e0  ')
+    # What it takes is not what it sends, whatever the names are.
+    assert 'no quantity e0; it has phi, charge, particles' in refused(table({**PHI, 'from': 'e0'}), PROVIDES+'input e0')
+    assert 'takes no value phi' in refused(table(PHI, inputs=[{**E0, 'to': 'phi'}]), takes)
+    lines(table(PHI, inputs=[{**E0, 'to': 'phi'}]), PROVIDES+'input phi')
+    assert 'no quantity phi; it has none' in refused(table(PHI), 'input e0')
+
+
+@pytest.mark.parametrize('provides', ['input', 'input e0 x', 'inputs e0', 'input '+'x'*64, 'phi x y z', 'grid', 'grid phi', 'grid phi x y z w', 'rows '+' '.join(f'c{i}' for i in range(34)), 'grid phi '+'x'*64])
 def test_list_of_quantities(provides):
     assert 'what the simulation provides' in refused(table(PHI), provides)
 
@@ -236,11 +282,15 @@ def test_schema():
         assert valid(table({**PHI, **options})), options
     for connection in export_cases.connections():
         assert valid(table(connection)), connection
+    assert valid({'programs': VIEWER, 'inputs': [E0]}) and valid(table(PHI, inputs=[{**E0, 'to': 'sim.e0', 'every': 10, 'ahead': 4000, 'name': 'a'}]))
     unseen = [reason for settings, reason in ERRORS if valid(json.loads(settings) if isinstance(settings, str) else settings)]
     assert unseen == [
         'sim is the simulation itself', 'a program has no connection', 'from is a quantity', 'there is no [export.programs.plot]',
         'name must be a name of at most 63 characters that no other connection has', 'stop is before start', 'not a selection such as',
-        'not a selection such as', 'not valid: point 1 2', 'line needs from and to', 'not a condition such as', 'line too long']
+        'not a selection such as', 'not valid: point 1 2', 'line needs from and to', 'not a condition such as', 'line too long',
+        'at most 256 connections and inputs', 'to is a value that the simulation takes', 'there is no [export.programs.model]', 'that no other connection has',
+        '[export] input 2 (viewer.other -> e0): an input has one source']
+    assert schema['$defs']['export_input']['properties'].keys() == set(known('[export] input', table(PHI, inputs=[{**E0, 'other': 1}])))
     assert schema['$defs']['export_connection']['properties'].keys() == set(known('[export] connection', table({**PHI, 'other': 1})))
     assert schema['$defs']['export']['properties'].keys() == set(known('[export]:', {'other': 1}))
 
