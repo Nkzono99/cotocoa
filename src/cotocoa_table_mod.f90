@@ -64,7 +64,8 @@ module cotocoa_table
 contains
 
   !> settings: the table as JSON. program: the name of the simulation in the plan. provides: what it can send, one line
-  !> each, `grid PORT AXIS ...` or `rows PORT COLUMN ...`; without it the quantities are checked by define.
+  !> each, `grid PORT AXIS ...` or `rows PORT COLUMN ...`, and what it can take, `input PORT [AXIS ...]`. Without it the
+  !> quantities are checked by define, and the values by the first input.
   subroutine export_read(self, program, settings, provides, status)
     class(ctca_export), intent(inout) :: self
     character(len=*), intent(in) :: program, settings

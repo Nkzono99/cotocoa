@@ -64,6 +64,8 @@ connections:
     kind: input
 ```
 
+入力ファイルに `[export]` を書けるシミュレーションでは、同じ接続を [`[[export.inputs]]`](EXPORT-TABLE.md#inputs) に書きます。
+
 ## 設定で選べること
 
 | 項目 | 既定値 | 書ける値 | 意味 |

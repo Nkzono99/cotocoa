@@ -65,11 +65,13 @@ cotocoa: rank=2 program=analysis: receive: complete the previous message first
 
 `[export]` で始まるメッセージは、シミュレーションの入力ファイルに書いた設定についてのものです
 （[入力ファイルに書く [export]](EXPORT-TABLE.md)）。接続の番号は、書いた順に1から数えます。
+`connection` は `[[export.connections]]`、`input` は `[[export.inputs]]` の番号です。
 
 | メッセージ | 原因と対処 |
 | --- | --- |
 | `unknown key ... (known: ...)` | 知らない項目名。綴りを確かめる |
 | `the simulation has no quantity ...; it has ...` | `from` か `trigger` の量の名前が、シミュレーションの送れる量にない |
+| `the simulation takes no value ... from another program; it takes ...` | `[[export.inputs]]` の `to` の名前が、シミュレーションの受け取れる値にない。`it takes none` なら、受け取る機能が無い |
 | `not valid: every 0` など | 後ろに示された項目の値が正しくない |
 | `the programs take the last N ranks, and none of the M ranks of the job is left` | ジョブのプロセス数が足りない。受け手の分を足して起動する |
 | `this MPI launcher does not tell a process its rank before MPI_Init` | `command` による起動が使えない環境。`command` を消し、受け手を自分で並べて起動する |

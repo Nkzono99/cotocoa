@@ -4,7 +4,7 @@ program toml_consumer
   use tomlf, only: toml_error, toml_loads, toml_table
   implicit none
   character(len=*), parameter :: nl = new_line('a'), bs = achar(92)
-  character(len=*), parameter :: provides = 'grid phi x y z'//nl//'rows particles x vx id'//nl
+  character(len=*), parameter :: provides = 'grid phi x y z'//nl//'rows particles x vx id'//nl//'input e0'//nl
   character(len=*), parameter :: program_table = &
                                  '[export.programs.viewer]|command = "sh -c '//bs//'"python '//bs//bs//'viewer.py'//bs//'""|'
   character(len=*), parameter :: phi = '[[export.connections]]|from = "phi"|to = "viewer.plane"|'
@@ -27,6 +27,9 @@ program toml_consumer
   call expect('real numbers', start//'every 1|point 0.5 1 0|point 1.5 1 0|point 2.5 1 0|')
   call read(program_table//phi//'trigger = """|max(phi) > 1|  or min(phi) < -5"""|')
   call expect('a text of several lines', start//'every 1|trigger max(phi) > 1 or min(phi) < -5|')
+
+  call read(program_table//phi//'[[export.inputs]]|from = "viewer.wave"|to = "e0"|ahead = 3|')
+  call expect('a value for the simulation', start//'every 1|connection e0|from viewer wave|to sim e0|input|ahead 3|')
 
   call read('text = "a'//bs//'"b'//bs//bs//'c'//bs//'t"|list = [[1, 2.5], []]|empty = {}|no = false|day = 2026-12-27|big = inf|')
   call check('every type of value', ctca_json(document) == '{"text":"a'//bs//'"b'//bs//bs//'c'//bs//'u0009","list":[[1,'// &
