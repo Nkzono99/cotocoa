@@ -93,6 +93,15 @@ class Context:
         self._require_open()
         return self._lib.cotocoa_waited(self._handle)
 
+    def ports(self):
+        """The ports of this program that something is connected to."""
+        self._require_open()
+        names, index = [], 0
+        while name := self._lib.cotocoa_incoming(self._handle, index):
+            names.append(name.decode())
+            index += 1
+        return names
+
     # -- sending arrays ------------------------------------------------------------
 
     def _prepare(self, array, step, time, offset, global_shape=None):
@@ -270,6 +279,11 @@ class Message:
         self.columns = tuple(lib.cotocoa_message_column(handle, i).decode() for i in range(meta.column_count))
         self.dtype = np.dtype(_NAMES[meta.dtype])
         self.array = np.asarray(self._storage) if 0 not in self.shape else np.empty(self.shape, self.dtype, order="F")
+        self._ids = (-1, None)
+        if self.columns:
+            which = C.c_int()
+            ids = lib.cotocoa_message_ids(handle, C.byref(which))
+            self._ids = which.value, np.ctypeslib.as_array(ids, (self.shape[0],)) if which.value >= 0 and self.shape[0] else np.empty(0, np.int64)
         self.coordinates = {}
         """Where on the producer's grid the frame was taken: positions in grid points per axis."""
         for axis, name in enumerate(self.grid_axes):
@@ -283,12 +297,17 @@ class Message:
 
     def column(self, name):
         """One column of a frame of rows; the ids of the rows come as int64, which array can only hold rounded."""
-        import numpy as np
-        index, which = self.columns.index(name), C.c_int()
-        ids = self._context._lib.cotocoa_message_ids(self._storage._handle, C.byref(which))
-        if index != which.value:
-            return self.array[:, index]
-        return np.ctypeslib.as_array(ids, (self.shape[0],)).copy() if self.shape[0] else np.empty(0, np.int64)
+        index, (which, ids) = self.columns.index(name), self._ids
+        return ids.copy() if index == which else self.array[:, index]
+
+    def __getstate__(self):
+        """Another process gets the data; completing the message stays here."""
+        which, ids = self._ids
+        return dict(self.__dict__, _context=None, _handle=None, _storage=None, _ids=(which, None if ids is None else ids.copy()))
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        self.array.flags.writeable = False      # as where it came from
 
     def __enter__(self):
         if not self._handle:

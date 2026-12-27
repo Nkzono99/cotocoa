@@ -93,6 +93,7 @@ struct cotocoa_context {
     ctco_route *routes;
     struct ctco_exports *exports;
     int role, program, rank, ranks, owns_mpi, ended, byes;
+    int listeners;          /* ranks that receive: all, or only rank 0 */
     MPI_Comm comm;          /* the program's own communicator, given to the user */
     MPI_Comm data_comm;     /* all ranks of the job */
     MPI_Comm agree_comm;    /* the program: agreement between its ranks */

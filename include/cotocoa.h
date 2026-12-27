@@ -197,6 +197,11 @@ int cotocoa_publish_rows(cotocoa_context *ctx, const char *port,
  * acknowledges processing; release frees the local message, after complete. */
 int cotocoa_receive(cotocoa_context *ctx, const char *name,
                     cotocoa_message **out, cotocoa_error *error);
+/* The port of the index-th connection to this program, or NULL after the last one. */
+const char *cotocoa_incoming(const cotocoa_context *ctx, int index);
+/* Every rank calls this before the first receive if only rank 0 is to receive and
+ * complete. The others get nothing, and only close. */
+int cotocoa_receive_alone(cotocoa_context *ctx, cotocoa_error *error);
 /* NULL or "*" receives any incoming port. Named receive requires all incoming
  * connections to use that port; it never silently skips queued messages. */
 int cotocoa_next_task(cotocoa_context *ctx, const char *operation,

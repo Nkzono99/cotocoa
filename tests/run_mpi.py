@@ -197,6 +197,22 @@ def export():
         couple(f'export-wrong-{label}', failing, [{'to': 'viewer.all', **settings}], failure=reason)
 
 
+def app():
+    """The same script with one process and with several, which may share memory with the simulation or not."""
+    phi, sizes = 'sim.phi', {'delivery': 'latest', 'every': 5}
+    connections = [{'from': phi, 'to': 'viewer.phi'}, {'from': phi, 'to': 'viewer.top', 'reduce': 'max'}, {'from': phi, 'to': 'viewer.third', 'every': 3},
+                   {'from': 'sim.rows', 'to': 'viewer.rows', 'every': 2}, {'from': phi, 'to': 'viewer.now', **sizes}]
+    ways = [(1, {}), (2, {}), (3, {}), (6, {}), (6, {'COTOCOA_TEST_NO_SHARED_MEMORY': '1'}), (3, {'APP_SLOW': '1'}), (4, {'APP_LARGE': '1'})]
+    for viewers, environment in ways:
+        couple(f'app-{viewers}{"".join(environment)}', {
+            'sim': (program('app', 'python', 'sim'), 2), 'viewer': (program('app', 'python', 'viewer'), viewers)}, connections, environment)
+    for viewers in (1, 3):
+        for mistake, reason in (('unconnected', 'nothing is connected to nowhere'), ('function', 'RuntimeError: step 4'), ('object', 'RuntimeError: step 6'), ('port', 'no function or method takes now')):
+            couple(f'app-wrong-{mistake}-{viewers}', {
+                'sim': (program('app', 'python', 'sim'), 2), 'viewer': (program('app', 'python', 'viewer'), viewers)},
+                connections, {'APP_MISTAKE': mistake}, failure=reason)
+
+
 def launch():
     """The ways to start a job, and what is reported when a start or a run goes wrong."""
     simple = pair('shapes', 'python', 'python')
@@ -306,7 +322,7 @@ def typed_task():
     typed([2])
 
 
-GROUPS = (coupling, typed_send, typed_borrow, typed_task, multiplex, latest, borrow, export, launch, examples, legacy)
+GROUPS = (coupling, typed_send, typed_borrow, typed_task, multiplex, latest, borrow, export, app, launch, examples, legacy)
 
 
 def main():

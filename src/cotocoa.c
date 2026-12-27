@@ -276,7 +276,7 @@ int cotocoa_open(const char *name,const char *plan,cotocoa_context **out,cotocoa
     color+=(ctx->world_rank-p->programs[ctx->program].first)/p->programs[ctx->program].group_size;
     MPI_Comm_split(MPI_COMM_WORLD,color,ctx->world_rank,&ctx->comm);
     MPI_Comm_dup(ctx->comm,&ctx->agree_comm);
-    MPI_Comm_rank(ctx->comm,&ctx->rank); MPI_Comm_size(ctx->comm,&ctx->ranks);
+    MPI_Comm_rank(ctx->comm,&ctx->rank); MPI_Comm_size(ctx->comm,&ctx->ranks); ctx->listeners=ctx->ranks;
     /* A consumer has seen everything once each program that sends to it said so. */
     for(int i=0;i<p->program_count;++i) for(int k=0;k<p->connection_count;++k)
         if(p->connections[k].producer==i && p->connections[k].consumer==ctx->program) { ++ctx->byes; break; }
@@ -628,7 +628,8 @@ static int receive_impl(cotocoa_context *ctx,const char *name,int kind,cotocoa_m
         if(ctx->arrival_count) { ctx->current_connection=ctx->arrivals[0].notice.connection; ctx->current_step=ctx->arrivals[0].notice.step; }
         idle(ctx,ctx->arrival_count ? "parts of a frame" : "receive",since);
     }
-    MPI_Bcast(&n,(int)sizeof(n),MPI_BYTE,0,ctx->comm); ctx->waited=before+MPI_Wtime()-started;     /* with the waits inside */
+    if(ctx->listeners>1) MPI_Bcast(&n,(int)sizeof(n),MPI_BYTE,0,ctx->comm);
+    ctx->waited=before+MPI_Wtime()-started;     /* with the waits inside */
     if(n.connection<0) { ctx->ended=1; return COTOCOA_END; }
     ctco_connection *c=&ctx->plan.connections[n.connection]; ctco_route *r=&ctx->routes[n.connection];
     ctco_program *a=&ctx->plan.programs[c->producer];
@@ -667,11 +668,24 @@ static int receive_impl(cotocoa_context *ctx,const char *name,int kind,cotocoa_m
             MPI_Irecv(message->data,(int)n.elements,ctco_mpi_type(n.dtype),message->sender,TAG_PAYLOAD+n.connection,ctx->data_comm,&request);
             ctco_wait_request(&request,"payload");
         }
-        if(ctx->ranks>1) MPI_Bcast(message->data,(int)n.elements,ctco_mpi_type(n.dtype),0,ctx->comm);
+        if(ctx->listeners>1) MPI_Bcast(message->data,(int)n.elements,ctco_mpi_type(n.dtype),0,ctx->comm);
     } else ctco_deliver_frame(ctx,&n,&frame,message);
     ctx->active=message; *out=message;
     ++ctx->received; ctco_status(ctx,"processing",NULL,0);
     return COTOCOA_OK;
+}
+const char *cotocoa_incoming(const cotocoa_context *ctx,int index)
+{
+    if(ctx) for(int k=0;k<ctx->plan.connection_count;++k) {
+        const ctco_connection *c=&ctx->plan.connections[k];
+        if(c->consumer==ctx->program && index--==0) return c->target_port;
+    }
+    return NULL;
+}
+int cotocoa_receive_alone(cotocoa_context *ctx,cotocoa_error *e)
+{
+    if(!ctx || ctx->role!=CTCO_CONSUMER || ctx->ended || ctx->received) return ctco_fail(e,COTOCOA_STATE,"receive_alone comes before the first receive of a receiving program");
+    ctx->listeners=1; ctx->ended=ctx->rank!=0; return COTOCOA_OK;
 }
 int cotocoa_receive(cotocoa_context *ctx,const char *name,cotocoa_message **out,cotocoa_error *e)
 { return receive_impl(ctx,name,-1,out,e); }
@@ -689,7 +703,7 @@ int cotocoa_complete(cotocoa_message *m,cotocoa_error *e)
     if(!m) return ctco_fail(e,COTOCOA_INVALID,"complete requires a message");
     if(m->completed) return ctco_fail(e,COTOCOA_STATE,"message already completed");
     cotocoa_context *ctx=m->context;
-    if(ctx->ranks>1) MPI_Barrier(ctx->comm);
+    if(ctx->listeners>1) MPI_Barrier(ctx->comm);
     if(ctx->rank==0) MPI_Send(&m->done,(int)sizeof(m->done),MPI_BYTE,m->sender,TAG_DONE,ctx->data_comm);
     ++ctx->completed; ctco_status(ctx,"completed",NULL,0);
     ctx->active=NULL; m->context=NULL; m->completed=1; return COTOCOA_OK;

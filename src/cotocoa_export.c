@@ -1003,7 +1003,7 @@ static int definition_arrived(cotocoa_context *ctx,int connection)
 /* From rank 0 to the other ranks, with the first frame that is delivered. */
 static void share_definition(cotocoa_context *ctx,ctco_route *r)
 {
-    if(!r->described && ctx->ranks>1) {
+    if(!r->described && ctx->listeners>1) {
         int words=0; if(ctx->rank==0) words=(int)(D_HEAD+r->origin->words[D_PARTS]*PART_WORDS+r->origin->words[D_POINTS]*3+r->origin->words[D_COLUMN_COUNT]*8);
         MPI_Bcast(&words,1,MPI_INT,0,ctx->comm);
         if(ctx->rank) r->origin=new_origin(ctx,words);
@@ -1152,10 +1152,10 @@ void ctco_deliver_frame(cotocoa_context *ctx,const ctco_notice *n,const ctco_arr
     int64_t elements=n->elements,rows=0;
     if(ctx->rank==0) { message->data=frame->data; message->ids=frame->ids; rows=frame->rows; }
     if(n->form==COTOCOA_ROWS) {
-        if(ctx->ranks>1) MPI_Bcast(&rows,1,MPI_INT64_T,0,ctx->comm);
+        if(ctx->listeners>1) MPI_Bcast(&rows,1,MPI_INT64_T,0,ctx->comm);
         m->shape[0]=m->global_shape[0]=rows; elements=rows*w[D_COLUMN_COUNT];
     }
-    if(ctx->ranks==1) return;
+    if(ctx->listeners==1) return;
     int ids=n->form==COTOCOA_ROWS && w[D_ID]>=0;
     if(ctx->rank) {
         message->data=malloc((size_t)(elements ? elements : 1)*ctco_itemsize(m->dtype));
