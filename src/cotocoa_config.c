@@ -327,15 +327,18 @@ static int read_input(plan *p,const value *c,int number)
 {
     snprintf(p->where,sizeof(p->where),"[export] input %d",number);
     if(c->type!=TABLE) return refuse(p,"inputs must be written as [[export.inputs]]");
-    if(!only(p,c,"","name from to every ahead")) return 0;
-    const value *source=find(c,"from"),*target=find(c,"to"),*v; const char *port;
+    if(!only(p,c,"","name from to every ahead selection")) return 0;
+    const value *source=find(c,"from"),*target=find(c,"to"),*part=find(c,"selection"),*v; const char *port;
     if(!source || source->type!=STRING || !target || target->type!=STRING)
         return refuse(p,"needs from (program.port) and to (a value that the simulation takes)");
     snprintf(p->where,sizeof(p->where),"[export] input %d (%.90s -> %.90s)",number,source->text,target->text);
     const char *to=own(p,target->text);
     if(!(v=other(p,source->text,&port,to,"from is program.port and to is a value that the simulation takes")) || !begin(p,c,to)) return 0;
     add(p,"from %s %s\nto %s %s\ninput\n",v->key,port,p->program,to);
-    return line(p,c,"every","every",NUMBER) && line(p,c,"ahead","ahead",NUMBER);
+    if(part && part->type!=TABLE) return refuse(p,"selection is a point or [low, high] for each axis, such as {x = [10, 50], z = 16}");
+    for(const value *a=part ? part->first : NULL;a;a=a->next)
+        if(a->type==LIST ? a->count!=2 : a->type!=NUMBER) return refuse(p,"selection.%.70s is a grid point or [low, high], without a stride",a->key);
+    return line(p,c,"every","every",NUMBER) && line(p,c,"ahead","ahead",NUMBER) && read_selection(p,part);
 }
 
 static int by_name(const void *a,const void *b)
@@ -455,8 +458,8 @@ static int check_quantities(plan *p,const value *settings,const ctco_plan *read,
         int taken=c->kind==CTCO_INPUT; const quantity *q=find_quantity(list,count,taken,c->source_port);
         locate(p,settings,i+1);
         if(!q) return unknown(p,list,count,taken,"",c->source_port);
-        if(taken) continue;
-        if(!ctco_check_source(c,q->form,(const char (*)[64])q->names,q->count,reason,sizeof(reason))) return refuse(p,"%s",reason);
+        if(taken && !q->count) continue;        /* the simulation did not say which axes it has */
+        if(!ctco_check_source(c,taken ? COTOCOA_GRID : q->form,(const char (*)[64])q->names,q->count,reason,sizeof(reason))) return refuse(p,"%s",reason);
         for(int k=0;t && k<t->quantity_count;++k) {
             if(!(q=find_quantity(list,count,0,t->quantities[k].port))) return unknown(p,list,count,0,"trigger: ",t->quantities[k].port);
             if(!ctco_check_watched(&t->quantities[k],q->form,(const char (*)[64])q->names,q->count,reason,sizeof(reason))) return refuse(p,"trigger: %s",reason);

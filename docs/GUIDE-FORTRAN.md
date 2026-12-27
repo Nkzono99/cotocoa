@@ -278,7 +278,7 @@ call message%copy_to(potential)
 | `message%port()`・`message%source()`・`message%source_port()` | `character(len=64)` | 受信ポート名、送信側のプログラム名とポート名 |
 | `message%reduce()` | `character(len=64)` | 設定の `reduce` のまとめ方（`max` など）。無ければ空白 |
 | `message%shape()`・`message%axes()` | `integer(c_int64_t)` の配列・`character(len=64)` の配列 | 届いた配列の形と、各軸の名前 |
-| `message%positions(axis)` | `real(c_double)` の配列 | `publish` で届いた配列が、登録した格子の第 `axis` 軸（1始まり）のどの点か（0始まりの番号）。まとめた軸では要素が0個 |
+| `message%positions(axis)` | `real(c_double)` の配列 | `publish` で届いた配列が、登録した格子の第 `axis` 軸（1始まり）のどの点か（0始まりの番号）。まとめた軸では要素が0個。[値を求めるメッセージ](INPUTS.md)では、求められている点 |
 | `message%grid_shape()`・`message%grid_axes()` | 配列 | 登録した格子の大きさと、軸の名前 |
 | `message%columns()`・`message%ids()` | `character(len=64)` の配列・`integer(c_int64_t)` の配列 | 行の表の列の名前と、識別列の値 |
 | `message%source_rank()`・`message%offset()` | `integer`・`integer(c_int64_t)` の配列 | `send` で届いた配列の、送信元のプロセス番号と開始位置（0始まり） |
@@ -398,6 +398,7 @@ end if
 | `ctx%submit_borrow(name, array, ticket [, step] [, time] [, offset] [, global_shape] [, status])` | Taskを[コピーせずに依頼する](BORROW.md) |
 | `ctx%flush([status])` | 渡したものがすべて完了するまで待つ |
 | `ctx%define_input(name, global_shape, offset, shape [, dtype] [, axes] [, units] [, time_unit] [, status])` | [受け手からもらう値](INPUTS.md)を登録する |
+| `ctx%input_range(name, offset, shape [, status])` | 値が来る[範囲](INPUTS.md#値が来る範囲を調べるinput_range)。`offset` と `shape` は3要素で、与えるプログラムが無ければ `shape` が0 |
 | `ctx%input(name, values, given, step [, time] [, time_step] [, status])` | このステップの値を `values` に受け取る |
 | `message%reply(values [, status])` | 種類が `COTOCOA_INPUT` のメッセージに、[求められた値](INPUTS.md)を答える |
 | `ctx%receive(name, message, has_message [, status])` | メッセージを受け取る |

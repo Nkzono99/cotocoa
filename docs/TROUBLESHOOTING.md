@@ -295,7 +295,9 @@ runtime:
 | `program ... does not take '...'; it takes ...` | 接続の `to` のポート名が、値を使う側が `define_input` した名前にない |
 | `define_input ...: it is already defined` | 同じ名前を2回登録した |
 | `define_input ...: a part is not inside the array` | `offset` と `shape` が、登録した全体の形からはみ出している。`offset` は0始まり |
-| `define_input ...: the ranks define different arrays` | 全体の形か型が、プロセスによって違う。違ってよいのは、要る部分（`offset`・`shape`）だけ |
+| `define_input ...: the ranks define different arrays` | 全体の形か型、または `selection` に書いた軸の名前が、プロセスによって違う。違ってよいのは、要る部分（`offset`・`shape`）だけ |
+| `connection ...: the grid has no axis '...'; it has ...` | `selection` の軸の名前が、登録した値の軸にない。軸の名前を渡さずに登録した値では、`axis_0`・`axis_1`・`axis_2` |
+| `the selection of an input takes a grid point or [low, high] ...`、`selection.x is a grid point or [low, high] ...` | `kind: input` の接続の `selection` に、間隔（3つ目の数）や小数、条件の文がある。整数の点か `[下限, 上限]` にする |
 | `input ...: the values need a float64 array of (...) without gaps` | `input` に渡した配列の型か形が、登録した部分と違う。または、とびとびの部分配列を渡した |
 | `input ...: step N does not come after step M` | 前の呼び出しと同じか、小さいステップで呼んだ |
 | `... asks for a value; reply first` | 値を求めるメッセージに、`reply` で答えずに `complete` を呼んだ |

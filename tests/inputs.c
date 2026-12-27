@@ -30,8 +30,13 @@ static void simulation(void)
                          .axes = {"x", "y", "z"}, .units = "V/m"};
     check(cotocoa_define_grid(ctx, "rho", &rho, &error));
     for (int i = 0; i < 4; ++i) check(cotocoa_define_input(ctx, ports[i], &small, &error));
-    check(cotocoa_define_input(ctx, "wave", &part, &error));
-    double values[4][4] = {{0}}; float field[4*3*4];
+    check(cotocoa_define_input(ctx, "wave", &part, &error)); check(cotocoa_define_input(ctx, "cut", &part, &error));
+    int64_t offset[3], count[3], from[3] = {1, 0, 1}, points[3] = {3, 3, 1}, none[3] = {0};
+    check(cotocoa_input_range(ctx, "cut", offset, count, &error));
+    require(!memcmp(offset, from, sizeof(from)) && !memcmp(count, points, sizeof(points)), "the range of an input");
+    check(cotocoa_input_range(ctx, "unused", offset, count, &error)); require(!memcmp(count, none, sizeof(none)), "the range of nothing");
+    require(cotocoa_input_range(ctx, "other", offset, count, &error) == COTOCOA_INVALID, "the range of an unknown input");
+    double values[4][4] = {{0}}; float field[4*3*4], cut[4*3*4];
     int64_t four = 4, two = 2, box[3] = {4, 3, 4};
     for (int step = FIRST; step <= LAST; ++step) {
         cotocoa_send_options o = {.step = step, .has_time = 1, .time = 0.5*step};
@@ -49,6 +54,12 @@ static void simulation(void)
         require(given == (step == FIRST || step%2 == 0), "whether there is a new wave");
         for (int z = 0; z < planes; ++z) for (int y = 0; y < 3; ++y) for (int x = 0; x < 4; ++x)
             require(field[x+4*(y+3*z)] == (float)wave(step/2*2, x, y, low+z), "wave");
+        for (int i = 0; i < 4*3*4; ++i) cut[i] = -1;
+        view = cotocoa_view_f32(cut, 3, box, COTOCOA_ORDER_F);
+        check(cotocoa_input(ctx, "cut", &o, 0.5, planes ? &view : NULL, &given, &error));
+        require(given == (step == FIRST || step%2 == 0), "a new value is one for all ranks");
+        for (int z = 0; z < planes; ++z) for (int y = 0; y < 3; ++y) for (int x = 0; x < 4; ++x)
+            require(cut[x+4*(y+3*z)] == (float)(given && x && low+z == 1 ? wave(step/2*2, x, y, 1) : -1), "nothing else is written");
         double mine[2] = {100.0*step+2*rank, 100.0*step+2*rank+1};
         o.offset[0] = 2*rank; view = cotocoa_view_f64(mine, 1, &two, COTOCOA_ORDER_F);
         check(cotocoa_publish(ctx, "rho", &view, &o, &error));
@@ -72,6 +83,15 @@ static void model(void)
             require(m.kind == COTOCOA_INPUT && m.ndim == 3 && !memcmp(m.shape, shape, sizeof(shape)) && !strcmp(m.axes[2], "z") && !strcmp(m.units, "V/m"), "what is asked for");
             for (int z = 0; z < 6; ++z) for (int y = 0; y < 3; ++y) for (int x = 0; x < 4; ++x) all[z][y][x] = wave(m.step, x, y, z);
             view = cotocoa_view_f64(all[0][0], 3, shape, COTOCOA_ORDER_F);
+            check(cotocoa_reply(message, &view, &error));
+        } else if (!strcmp(m.port, "cut")) {
+            double all[3][3], at[3][3]; int64_t shape[3] = {3, 3, 1}, grid[3] = {4, 3, 6}, count[3];
+            require(m.ndim == 2 && !memcmp(m.shape, shape, sizeof(shape)) && !strcmp(m.axes[1], "y"), "the part that is asked for");
+            require(m.grid_ndim == 3 && !memcmp(m.grid_shape, grid, sizeof(grid)) && !strcmp(m.grid_axes[2], "z"), "its grid");
+            for (int d = 0; d < 3; ++d) check(cotocoa_message_positions(message, d, 3, at[d], &count[d], &error));
+            require(count[0] == 3 && count[1] == 3 && count[2] == 1 && at[2][0] == 1, "its positions");
+            for (int y = 0; y < 3; ++y) for (int x = 0; x < 3; ++x) all[y][x] = wave(m.step, (int)at[0][x], (int)at[1][y], 1);
+            view = cotocoa_view_f64(all[0], 2, shape, COTOCOA_ORDER_F);
             check(cotocoa_reply(message, &view, &error));
         } else {
             double value[4] = {(double)m.step, m.time, top, spikes}; int64_t four = 4;

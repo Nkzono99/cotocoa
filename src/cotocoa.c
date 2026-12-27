@@ -10,7 +10,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define PROTOCOL 5
+#define PROTOCOL 6
 _Static_assert(sizeof(int)==4 && sizeof(float)==4 && sizeof(double)==8,
                "CoToCoA requires 32-bit int/float and 64-bit double");
 
@@ -245,7 +245,8 @@ int cotocoa_open(const char *name,const char *plan,cotocoa_context **out,cotocoa
     MPI_Comm_rank(MPI_COMM_WORLD,&ctx->world_rank); MPI_Comm_size(MPI_COMM_WORLD,&ctx->world_size);
     ctx->started=MPI_Wtime();
     uint32_t endian=1;
-    int abi[5]={PROTOCOL,(int)sizeof(ctco_notice),(int)sizeof(size_t),*(unsigned char *)&endian,(int)sizeof(MPI_Aint)},bounds[10],differs=0;
+    /* Five numbers in every version, so that all of them can take part. */
+    int abi[5]={PROTOCOL,(int)(sizeof(ctco_notice)*65536+sizeof(cotocoa_question)),(int)sizeof(size_t),*(unsigned char *)&endian,(int)sizeof(MPI_Aint)},bounds[10],differs=0;
     for(int i=0;i<5;++i) { bounds[i]=abi[i]; bounds[5+i]=-abi[i]; }
     meet(ctx,plan,bounds,10);
     for(int i=0;i<5;++i) differs|=bounds[i]!=-bounds[5+i];

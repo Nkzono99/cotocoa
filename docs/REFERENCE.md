@@ -45,6 +45,7 @@ Fortranの型名と手続き名は `ctca_` で始まりますが、従来APIの 
 | [Task](TASKS.md)を依頼する | `ctx%submit` | `cotocoa_submit` | `ctx.submit` |
 | コピーせずに依頼する | `ctx%submit_borrow` | `cotocoa_submit_borrow` | `ctx.submit(..., borrow=True)` |
 | [受け手から値をもらう](INPUTS.md)準備 | `ctx%define_input` | `cotocoa_define_input` | `ctx.define_input` |
+| 値が来る範囲 | `ctx%input_range` | `cotocoa_input_range` | `ctx.input_range` |
 | 値をもらう | `ctx%input` | `cotocoa_input` | `ctx.input` |
 | 渡したものの完了を待つ | `ctx%flush()` | `cotocoa_flush` | `ctx.flush()` |
 | 配列の表し方 | 配列をそのまま渡す | `cotocoa_view_f64`・`cotocoa_view_f32`・`cotocoa_view_i32` | NumPy配列をそのまま渡す |

@@ -93,9 +93,11 @@ def test_inputs():
     plan = lines(table({**PHI, 'to': 'viewer.e0'}, inputs=[E0, {**E0, 'to': 'b0', 'name': 'mine'}]))[1]
     assert [line for line in plan if line.startswith('connection')] == ['connection e0', 'connection e0_2', 'connection mine']
     # The same plan as from `cotocoa run`, whose lines have the defaults.
+    e0['selection'] = {'x': [10, -1], 'z': 16}
     entries = [PHI, {**e0, 'kind': 'input'}]
     theirs = load_config({'programs': {'sim': {}, 'viewer': {'ranks': 1}}, 'connections': [{**c, **{k: f'sim.{c[k]}' for k in ('from', 'to') if '.' not in c[k]}} for c in entries]})
-    assert lines(table(PHI, inputs=[e0]))[1][-6:] == theirs.text().splitlines()[-6:]
+    assert lines(table(PHI, inputs=[e0]))[1][-8:] == theirs.text().splitlines()[-8:]
+    assert theirs.text().endswith('ahead 20\nselect x 10 -1\nselect z 16\n')
 
 
 def test_last_point_of_a_line():
@@ -207,7 +209,12 @@ ERRORS = [
     (table(PHI, inputs=E0), '[export]: inputs needs at least one [[export.inputs]]'),
     (table(inputs=[E0]), '[export]: connections needs at least one [[export.connections]]'),
     (table(PHI, inputs=[1]), '[export] input 1: inputs must be written as [[export.inputs]]'),
-    (table(PHI, inputs=[E0, {**E0, 'start': 3}]), '[export] input 2: unknown key start (known: name from to every ahead)'),
+    (table(PHI, inputs=[E0, {**E0, 'start': 3}]), '[export] input 2: unknown key start (known: name from to every ahead selection)'),
+    (table(PHI, inputs=[{**E0, 'selection': 'x > 1'}]), 'selection is a point or [low, high] for each axis'),
+    (table(PHI, inputs=[{**E0, 'selection': {'x': [1, 9, 2]}}]), '[export] input 1 (viewer.wave -> e0): selection.x is a grid point or [low, high], without a stride'),
+    (table(PHI, inputs=[{**E0, 'selection': {'x': [1, 9, 1]}}]), 'without a stride'),
+    (table(PHI, inputs=[{**E0, 'selection': {'x': [1, 2.5]}}]), 'takes a grid point or [low, high] for each axis'),
+    (table(PHI, inputs=[{**E0, 'selection': {'x': '1'}}]), 'selection.x is a grid point or [low, high]'),
     (table(PHI, inputs=[{'to': 'e0'}]), '[export] input 1: needs from (program.port) and to'),
     (table(PHI, inputs=[{**E0, 'from': 'wave'}]), '[export] input 1 (wave -> e0): from is program.port'),
     (table(PHI, inputs=[{**E0, 'to': 'viewer.e0'}]), 'to is a value that the simulation takes'),
@@ -260,6 +267,11 @@ def test_values_that_the_simulation_takes():
     assert refused(settings, PROVIDES).startswith('[export] input 1 (viewer.wave -> b0): ') and refused(settings, PROVIDES).endswith('it takes none')
     lines(settings, takes+'  input   e0  ')
     lines(settings, takes+'input e0 x y z')
+    # The axes of a selection, if the simulation tells those of the value.
+    part = table(PHI, inputs=[{**E0, 'selection': {'x': [10, -1], 'w': 16}}])
+    assert refused(part, PROVIDES+'input e0 x y z') == "[export] input 1 (viewer.wave -> e0): the grid has no axis 'w'; it has x, y, z"
+    lines(part, PROVIDES+'input e0 x w')
+    lines(part, PROVIDES+'input e0')
     # What it takes is not what it sends, whatever the names are.
     assert 'no quantity e0; it has phi, charge, particles' in refused(table({**PHI, 'from': 'e0'}), PROVIDES+'input e0')
     assert 'takes no value phi' in refused(table(PHI, inputs=[{**E0, 'to': 'phi'}]), takes)
@@ -289,7 +301,8 @@ def test_schema():
         assert valid(table({**PHI, **options})), options
     for connection in export_cases.connections():
         assert valid(table(connection)), connection
-    assert valid({'programs': VIEWER, 'inputs': [E0]}) and valid(table(PHI, inputs=[{**E0, 'to': 'sim.e0', 'every': 10, 'ahead': 4000, 'name': 'a'}]))
+    assert valid({'programs': VIEWER, 'inputs': [E0]})
+    assert valid(table(PHI, inputs=[{**E0, 'to': 'sim.e0', 'every': 10, 'ahead': 4000, 'name': 'a', 'selection': {'x': [10, -1], 'z': 16}}]))
     unseen = [reason for settings, reason in ERRORS if valid(json.loads(settings) if isinstance(settings, str) else settings)]
     assert unseen == [
         'sim is the simulation itself', 'a program has no connection', 'from is a quantity', 'there is no [export.programs.plot]',

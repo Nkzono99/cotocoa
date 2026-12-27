@@ -86,6 +86,7 @@ def library():
         "define_grid": ([ptr, text, C.POINTER(Grid), err], C.c_int),
         "wants": ([ptr, text, C.c_int64, C.POINTER(C.c_int), err], C.c_int),
         "needed": ([ptr, text, longs, longs, err], C.c_int),
+        "input_range": ([ptr, text, longs, longs, err], C.c_int),
         "publish": send,
         "define_rows": ([ptr, text, C.c_int, C.POINTER(text), C.c_int, text, err], C.c_int),
         "rows_begin": ([ptr, text, C.c_int64, C.POINTER(Column), C.c_int, C.POINTER(RowFilter), C.c_int, err], C.c_int),

@@ -126,6 +126,7 @@ module cotocoa
     procedure :: rows_scan => context_rows_scan
     procedure :: publish_rows => context_publish_rows
     procedure :: define_input => context_define_input
+    procedure :: input_range => context_input_range
     procedure, private :: input_real64_1, input_real64_2, input_real64_3
     procedure, private :: input_real32_1, input_real32_2, input_real32_3
     generic :: input => input_real64_1, input_real64_2, input_real64_3, &
@@ -338,6 +339,14 @@ module cotocoa
       type(c_ptr), value :: ctx
       character(c_char), intent(in) :: name(*)
       type(c_grid), intent(in) :: grid
+      type(c_error), intent(out) :: error
+      integer(c_int) :: rc
+    end function
+    function c_input_range(ctx, name, offset, count, error) bind(c, name='cotocoa_input_range') result(rc)
+      import
+      type(c_ptr), value :: ctx
+      character(c_char), intent(in) :: name(*)
+      integer(c_int64_t), intent(out) :: offset(3), count(3)
       type(c_error), intent(out) :: error
       integer(c_int) :: rc
     end function
@@ -710,6 +719,18 @@ contains
     call describe_grid(grid, global_shape, offset, shape, dtype, axes, units, time_unit, error)
     rc = error%code
     if (rc == 0) rc = c_define_input(self%handle, trim(name)//c_null_char, grid, error)
+    call report(rc, error, self%handle, status)
+  end subroutine
+
+  !> The box of the whole grid of an input that another program gives; shape is 0 if none does. Not collective.
+  subroutine context_input_range(self, name, offset, shape, status)
+    class(ctca_context), intent(in) :: self
+    character(len=*), intent(in) :: name
+    integer(c_int64_t), intent(out) :: offset(3), shape(3)
+    type(ctca_status), optional, intent(out) :: status
+    type(c_error) :: error
+    integer(c_int) :: rc
+    rc = c_input_range(self%handle, trim(name)//c_null_char, offset, shape, error)
     call report(rc, error, self%handle, status)
   end subroutine
 
