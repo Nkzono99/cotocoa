@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from cotocoa.config import load_config
+from cotocoa.config import ConfigError, load_config
 
 sys.path.insert(0, str(Path(__file__).parent))
 import export_cases  # noqa: E402
@@ -37,13 +37,47 @@ def test_every_extraction_is_read(tmp_path):
     (SMALL, 'several groups'), (SMALL+'task\nevery 2\n', 'as it was submitted'),
     (SMALL.replace('4 2', '4 3')+'task\n', 'multiple of the group size'), (SMALL.replace('from a x\n', '')+'task\n', 'needs `from` and `to`'),
     (SMALL.replace('4 2', '')+'latest\nslots 1\n', 'latest needs at least two slots'),
-    (SMALL.replace('4 2', '')+'trigger x max above 1\nslots 1\n', 'trigger needs at least two slots'), (SMALL.replace('4 2', '')+'point 1 2\npoint 1\n', 'invalid line'),
+    (SMALL.replace('4 2', '')+'trigger max(x) > 1\nslots 1\n', 'trigger needs at least two slots'), (SMALL.replace('4 2', '')+'point 1 2\npoint 1\n', 'invalid line'),
     (SMALL.replace('4 2', '')+'point 1\nselect x 1\n', 'points cannot be combined'),
     (SMALL.replace('4 2', '')+'reduce max x y z\nreduce max x y z\n', 'invalid line'),
     (SMALL.replace('4 2', '')+'columns a b\ncolumns a b\n', 'invalid line'),
     (SMALL.replace('4 2', '')+'start 5\nstop 4\n', 'stop is before start'),
-    (SMALL.replace('4 2', '')+'trigger_select x 1\n', 'needs a trigger'), ('x'*5000, 'line too long'),
+    (SMALL.replace('4 2', '')+'where x > 1\nwhere x > 1\n', 'not a selection such as'), (SMALL.replace('4 2', '')+'point 1\nwhere x > 1\n', 'points cannot be combined'),
+    ('x'*5000, 'line too long'),
 ])
 def test_errors_are_explained(tmp_path, text, reason):
     result = check(tmp_path, text)
     assert result.returncode == 1 and reason in result.stderr, result.stderr
+
+
+@pytest.mark.parametrize('trigger', [False, True])
+def test_conditions(tmp_path, trigger):
+    """The reader in C, which gets the text of a parameter file as it is, and the one in Python take the same."""
+    good = ['{a} > 2', '2<{a}', '1 <= {a} < 5', 'not {a} == 1', 'not not {a} != 1', '(({a} > 1))', '{a} > 1 and {b} < -2.5 or not ({a} > +3. or {b} >= .5e-3)',
+            ' or '.join(['{a} > 1']*64), 'not '*100+'{a} > 1', ' and '.join(['{a} > 1 ']*20)]
+    bad = ['', '{a}', '2', '{a} > ', '> 2', '{a} = 2', '{a} > 2 and', '({a} > 2', '{a} > 2)', '{a} > {b}', '1 < 2', '1 < {a} != 3', '1 < {a} < 2 < 3',
+           '{a} > 2 {b} > 2', '{a} > inf', '{a} > nan', '{a} > 1e999', 'not', 'and > 2', '{a} >> 2', '{a} > 2 or or {b} > 2', '{a} > 2; {b} > 2', '{a} > 1j',
+           '{a} > True', '{a} + 1 > 2', '{a} is 2', '{a} > "2"']
+    if trigger:
+        good += ['max(rho, z=[0, 4]) > 3', 'mean( rho , x = 3 , y=[-4,-1, 2] ) > 3']
+        bad += ['x > 2', 'median(x) > 2', 'max() > 2', 'max(x, 3) > 2', 'max(x, z=[1]) > 2', 'max(x, z=[1, 2, 0]) > 2', 'max(x, z=(1, 2)) > 2',
+                'max(x, z=1, z=2) > 2', 'max(x, a=1, b=2, c=3, d=4) > 2', 'max(x, **y) > 2', 'max(max(x)) > 2', 'max(x > 2']
+    else:
+        bad += ['max(x) > 2']
+    a, b, key, word = ('max(x)', 'min(y)', 'trigger', 'trigger') if trigger else ('x', 'y1_', 'selection', 'where')
+    config = {'programs': {'a': {}, 'b': {}}, 'connections': [{'from': 'a.x', 'to': 'b.x'}]}
+    small = SMALL.replace('4 2', '')
+    for text in good+bad:
+        text = text.format(a=a, b=b)
+        native = check(tmp_path, f'{small}{word} {text}\n')
+        config['connections'][0][key] = text
+        try:
+            plan = load_config(config).text()
+        except ConfigError as exc:
+            assert text not in [g.format(a=a, b=b) for g in good], (text, exc)
+            assert native.returncode == 1 and ('not a selection such as' in native.stderr or 'not a condition such as' in native.stderr), (text, native)
+        else:
+            assert native.returncode == 0 and text not in [g.format(a=a, b=b) for g in bad], (text, native.stderr)
+            assert check(tmp_path, plan).returncode == 0, plan
+    for text in (' or '.join([f'{a} > 1']*65), '('*200+f'{a} > 1'+')'*200):
+        assert check(tmp_path, f'{small}{word} {text}\n').returncode == 1

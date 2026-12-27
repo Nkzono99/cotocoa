@@ -20,6 +20,7 @@ import yaml
 from cotocoa.cli import _launch_command
 from cotocoa.config import commands, load_config
 import export_cases
+import export_logic
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = Path(os.environ.get('COTOCOA_BUILD', ROOT/'build')).resolve()
@@ -160,17 +161,17 @@ def export():
     couple('export-one-slot', {'sim': (program('export', 'c', 'sim'), 5), 'viewer': (program('export', 'python', 'viewer'), 1)}, tight)
     sim = lambda test, *arguments, viewers=1: {
         'sim': (program(test, 'python', 'sim', *arguments), 4), 'viewer': (program(test, 'python', 'viewer', *arguments), viewers)}
-    peak = {'field': 'field', 'reduce': 'max', 'above': 100}
+    peak = 'max(field) > 100'
     couple('export-latest', sim('export_latest'), [
         {'from': 'sim.field', 'to': 'viewer.newest', 'delivery': 'latest'},
         {'from': 'sim.field', 'to': 'viewer.peaks', 'delivery': 'latest', 'every': 3, 'trigger': peak},
-        {'from': 'sim.field', 'to': 'viewer.never', 'trigger': dict(peak, above=1e30)}])
+        {'from': 'sim.field', 'to': 'viewer.never', 'trigger': 'max(field) > 1.0e+30'}])
     couple('export-progress', sim('export_progress'), [
         {'from': 'sim.field', 'to': 'viewer.whole'}, {'from': 'sim.field', 'to': 'viewer.small', 'selection': {'x': 3}},
         {'from': 'sim.field', 'to': 'viewer.reduced', 'reduce': {'op': 'mean', 'over': ['x']}},
         {'from': 'sim.note', 'to': 'viewer.note'}])
     # What must not stop for ever: ranks that wait for each other in different calls.
-    first, others = {'field': 'a', 'reduce': 'max', 'above': 0}, [{'from': f'sim.{p}', 'to': f'viewer.{p}'} for p in 'bc']
+    first, others = 'max(a) > 0', [{'from': f'sim.{p}', 'to': f'viewer.{p}'} for p in 'bc']
     for way, environment in (('', {}), ('-messages', messages)):
         couple(f'export-order-flush{way}', sim('export_order', 'flush'), [{'from': 'sim.a', 'to': 'viewer.a', 'trigger': first}, *others], environment, seconds=20)
         for case, viewers in (('late', 1), ('together', 1), ('together', 3)):
@@ -179,21 +180,25 @@ def export():
             {'from': 'sim.a', 'to': 'viewer.a', 'trigger': first}, others[0], {'from': 'sim.c', 'to': 'viewer.c', 'delivery': 'latest'}], environment, seconds=20)
         # A condition that holds at two steps while the receiver is busy with the first: there is room for the second.
         couple(f'export-order-event{way}', sim('export_order', 'event'), [
-            {'from': f'sim.{p}', 'to': f'viewer.{p}', 'delivery': 'latest', 'trigger': dict(first, field=p)} for p in 'ab'], environment, seconds=20)
+            {'from': f'sim.{p}', 'to': f'viewer.{p}', 'delivery': 'latest', 'trigger': f'max({p}) > 0'} for p in 'ab'], environment, seconds=20)
     # NaN, whole numbers that a double cannot hold, and calls in the wrong order.
     couple('export-values', sim('export_values'), [
         *({'from': 'sim.field', 'to': f'viewer.{op}', 'reduce': op} for op in ('min', 'max', 'sum')),
         *({'from': 'sim.field', 'to': f'viewer.{op}_x', 'reduce': {'op': op, 'over': ['x']}} for op in ('min', 'max')),
-        *({'from': 'sim.field', 'to': f'viewer.{name}', 'reduce': 'sum', 'trigger': {'field': 'field', 'reduce': op, side: bound}}
-          for name, op, side, bound in (('high', 'max', 'above', 1.0e9), ('low', 'min', 'below', -1.0e9), ('total', 'mean', 'above', 1.0e9))),
+        *({'from': 'sim.field', 'to': f'viewer.{name}', 'reduce': 'sum', 'trigger': trigger}
+          for name, trigger in (('high', 'max(field) > 1.0e+9'), ('low', 'min(field) < -1.0e+9'), ('total', 'not mean(field) < 1.0e+9 and sum(field) > 0'))),
         {'from': 'sim.rows', 'to': 'viewer.one', 'selection': {'id': 2**53+1}},
         {'from': 'sim.rows', 'to': 'viewer.some', 'selection': {'key': [2**53+1, 2**53+2]}}, {'from': 'sim.sent', 'to': 'viewer.sent'}])
+    couple('export-logic', sim('export_logic'), export_logic.connections())
     failing = {'sim': (program('export', 'python', 'sim'), 5), 'viewer': (program('export', 'python', 'viewer'), 1)}
     for label, settings, reason in (
             ('port', {'from': 'sim.psi', 'every': 2}, "does not provide 'psi'; it provides phi, rho, flags"),
             ('axis', {'from': 'sim.phi', 'selection': {'w': 0}}, "the grid has no axis 'w'; it has x, y, z"),
             ('range', {'from': 'sim.phi', 'selection': {'x': [0, 9]}}, 'is not within the grid points 0 to 8'),
-            ('column', {'from': 'sim.particles', 'columns': ['vy']}, "has no column 'vy'; it has x, vz, id")):
+            ('column', {'from': 'sim.particles', 'columns': ['vy']}, "has no column 'vy'; it has x, vz, id"),
+            ('subject', {'from': 'sim.particles', 'selection': 'x > 0 and vy > 0'}, "has no column 'vy'; it has x, vz, id"),
+            ('grid', {'from': 'sim.phi', 'selection': 'x > 0'}, 'a selection with and, or, not is for rows'),
+            ('watched', {'from': 'sim.phi', 'trigger': 'max(rho) > 0 or max(psi) > 0'}, "the trigger watches 'psi'")):
         couple(f'export-wrong-{label}', failing, [{'to': 'viewer.all', **settings}], failure=reason)
 
 
