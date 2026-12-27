@@ -1,5 +1,6 @@
 /* Local assembly of the arrays that the ranks of one stream sent for a step. */
 #include "cotocoa_internal.h"
+#ifndef COTOCOA_WITHOUT_MPI
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>
@@ -150,3 +151,4 @@ void cotocoa_assembler_release(cotocoa_assembler *a)
     while(a->frames) { pending_frame *p=a->frames; a->frames=p->next; free_pending(p); }
     free(a->last_steps); free(a->have_steps); free(a->verified); free(a);
 }
+#endif

@@ -387,6 +387,7 @@ end if
 | `ctx%needed(name, offset, shape [, status])` | `publish` が読む範囲。`offset` と `shape` は3要素で、要る点が無ければ `shape` が0 |
 | `ctx%publish(name, array, step [, time] [, offset] [, status])` | 登録した量を渡す |
 | `ctx%define_rows(name, columns [, id_column] [, time_unit] [, status])` | 行の表を登録する。`id_column` は識別列の番号（1始まり） |
+| `ctx%rows_needs(name, column [, status])` | このステップでその列（1始まり）を読む接続があるか。求めるのに[時間がかかる列](EXPORT-TABLE.md#計算に時間がかかる列)のため |
 | `ctx%rows_begin(name, step, columns [, filters] [, lanes] [, status])` | このステップの列の場所を伝える |
 | `ctx%rows_scan(name, lane, first, count [, status])` | `first` 行目（1始まり）から `count` 行を選ぶ。`lane` は0始まり |
 | `ctx%publish_rows(name, step [, time] [, status])` | 選んだ行を渡す |
@@ -402,6 +403,7 @@ end if
 | `message%complete([status])` | 完了を通知する |
 | `ticket%test([status])`・`ticket%wait([status])`・`ticket%release()` | 完了したか調べる・完了を待つ・控えを手放す |
 | `assembler%open`・`push`・`finish`・`close` | [分割された配列をまとめる](ASSEMBLY.md) |
+| `ctca_read_export(document, program, provides, table, status)`・`ctca_export_launch(table [, status])` | [入力ファイルの `[export]`](EXPORT-TABLE.md)を読む（`cotocoa_toml` モジュール）・受け手を起動する |
 | `ctca_launch_rank()`・`ctca_launch_size()`・`ctca_launch(command [, status])` | [相手のプログラムを自分で起動する](RUNNING.md#1つの実行ファイルから起動する) |
 
 `submit`・`borrow`・`submit_borrow` では `step` を省略でき、省略時は0になります。

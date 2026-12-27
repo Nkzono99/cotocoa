@@ -3,7 +3,9 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#ifndef COTOCOA_WITHOUT_MPI     /* then only cotocoa_export_* except launch */
 #include <mpi.h>
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -98,8 +100,10 @@ typedef struct {
 int cotocoa_open(const char *name, const char *plan,
                  cotocoa_context **out, cotocoa_error *error);
 int cotocoa_close(cotocoa_context *ctx, cotocoa_error *error);
+#ifndef COTOCOA_WITHOUT_MPI
 MPI_Comm cotocoa_comm(const cotocoa_context *ctx);
 MPI_Fint cotocoa_comm_f(const cotocoa_context *ctx);
+#endif
 /* Seconds that this process has waited for others in the calls of this context. */
 double cotocoa_waited(const cotocoa_context *ctx);
 void cotocoa_abort(cotocoa_context *ctx, const cotocoa_error *error);
@@ -112,6 +116,26 @@ void cotocoa_abort(cotocoa_context *ctx, const cotocoa_error *error);
 int cotocoa_launch_rank(void);
 int cotocoa_launch_size(void);
 int cotocoa_launch(const char *command, cotocoa_error *error);
+
+/* The [export] table of a simulation's own input file: the programs that receive and
+ * what each of them gets, in the words of docs/EXPORT-TABLE.md. The simulation reads
+ * its file, and passes the table on as JSON, without the entries that are its own.
+ * read and the functions after it make no MPI call; launch comes before MPI_Init.
+ *
+ * program is the name of the simulation in the plan. provides lists what it can send,
+ * one line each, `grid PORT AXIS ...` or `rows PORT COLUMN ...`; the connections are
+ * then checked against it. NULL: that is left to define_*.
+ * plan is the text for cotocoa_open, and lives as long as the object. ranks is the
+ * number of ranks that the programs with a command take.
+ * launch gives them the last ranks of the job, in the order of their names; there it
+ * does not return. It returns COTOCOA_OK on the ranks of the simulation. */
+typedef struct cotocoa_export cotocoa_export;
+int cotocoa_export_read(const char *program, const char *settings, const char *provides,
+                        cotocoa_export **out, cotocoa_error *error);
+const char *cotocoa_export_plan(const cotocoa_export *table);
+int cotocoa_export_ranks(const cotocoa_export *table);
+int cotocoa_export_launch(const cotocoa_export *table, cotocoa_error *error);
+void cotocoa_export_release(cotocoa_export *table);
 
 /* shape holds ndim entries, first axis first. */
 cotocoa_array_view cotocoa_view_f64(const double *data, int ndim,
@@ -179,10 +203,14 @@ int cotocoa_publish(cotocoa_context *ctx, const char *port,
  * rows_begin names the columns in the order of define_rows, rows_scan selects from
  * rows [first, first+count), publish_rows sends what was selected.
  * rows_scan makes no MPI call, and threads may call it at the same time with
- * different lanes (0 <= lane < lanes); rows keep the order of the lanes. */
+ * different lanes (0 <= lane < lanes); rows keep the order of the lanes.
+ * rows_needs tells, after wants, whether a connection reads this column at that step.
+ * If not, the program need not evaluate it, and its data may be NULL. */
 int cotocoa_define_rows(cotocoa_context *ctx, const char *port, int columns,
                         const char *const *names, int id_column,
                         const char *time_unit, cotocoa_error *error);
+int cotocoa_rows_needs(cotocoa_context *ctx, const char *port, int column,
+                       int *needed, cotocoa_error *error);
 int cotocoa_rows_begin(cotocoa_context *ctx, const char *port, int64_t step,
                        const cotocoa_column *columns, int filters,
                        const cotocoa_row_filter *filter, int lanes,

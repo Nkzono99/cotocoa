@@ -1,0 +1,192 @@
+# 入力ファイルに書く [export]
+
+[ドキュメント目次](README.md) ｜ 前提：[計算中のデータを取り出す](EXPORT.md)
+
+シミュレーションが、自分の入力ファイル（TOMLなど）の中で接続の設定を受け付けるときの、共通の書式と作り方です。
+利用者は、シミュレーションが違っても同じ書き方をします。
+シミュレーションは、`[export]` の表をそのままCoToCoAに渡します。設定の検査と、受け手の起動はCoToCoAが行います。
+
+- [書式](#書式)
+- [量をどう出すか](#量をどう出すか)
+- [シミュレーションに書くこと](#シミュレーションに書くこと)
+- [入力ファイルの検査（JSON Schema）](#入力ファイルの検査json-schema)
+
+## 書式
+
+```toml
+[export]
+timeout_seconds = 600              # 省略すると、いつまでも待つ
+
+[export.programs.viewer]
+command = "python viewer.py"       # ジョブの最後のプロセスが、このコマンドに変わる
+ranks = 1
+
+[[export.connections]]
+from = "phi"                       # 送る量。"simulation.phi" と書いてもよい
+to = "viewer.slice"
+every = 10
+selection = { z = 16 }
+
+[[export.connections]]
+from = "particles"
+to = "viewer.fast"
+selection = "vx > 2 and not z < 4"
+sample = 100
+```
+
+### programs
+
+`[export.programs.名前]` に、受け手を1つずつ書きます。シミュレーション自身は書きません。
+
+| 項目 | 既定値 | 説明 |
+| --- | --- | --- |
+| `command` | なし | `/bin/sh` に渡すコマンドライン。書くと、ジョブの最後の `ranks` 個のプロセスがこのコマンドに変わる。書かなければ、同じMPIジョブの中で自分で起動する |
+| `ranks` | `command` があれば1、なければ起動した数 | プロセス数 |
+
+`command` を書いた受け手が複数あるときは、**名前の順**（バイト順）に並びます。入力ファイルに書いた順は使いません。
+ジョブは、シミュレーションの分に受け手の分を足したプロセス数で起動します。
+
+### connections
+
+[設定ファイルの接続](CONFIGURATION.md#connectionsプログラム間の接続)と同じ項目を、同じ意味で書きます。違いは次のとおりです。
+
+- `from` には量の名前だけを書ける。
+- `kind` と `axes` は無い。
+
+### シミュレーションに固有の項目
+
+`[export]` の中にそのシミュレーションだけの項目を置くときは、シミュレーションの名前の副表（`[export.simulation]`、
+接続の中なら `simulation = {...}`）に入れます。
+共通の項目が後で増えても、名前がぶつかりません。CoToCoAは、知らない項目をエラーにします。
+
+## 量をどう出すか
+
+量の名前は、シミュレーションが決めます。出力ファイルにある量なら、同じ名前と同じ値にすると、利用者が迷いません。
+次の点だけは、どのシミュレーションでもそろえます。
+
+| もの | 決まり |
+| --- | --- |
+| 単位 | 出力ファイルと同じ値を渡し、単位を `units` と `time_unit` に入れる。行の表の列の単位は、シミュレーションの文書に書く |
+| `step` | シミュレーションが数えるステップ（バッチごとに進むならバッチ）の番号。0は初期状態 |
+| `time` | そのステップの時刻。単位は `time_unit` |
+| 格子の軸 | 位置は格子点の番号。0から数える |
+| 行の表の座標 | 列 `x`・`y`・`z`。長さの単位は出力ファイルと同じ |
+
+再開した計算では、`step` を前の計算から続けて数え、前の計算が渡し終えた状態は渡しません。
+
+格子でないデータは、[行の表](EXPORT.md#粒子のような行の表)にします。
+三角形や四面体は、1つを1行にし、頂点の座標をその行に持たせます。
+`selection` でどの行を選んでも、つながりを別に受け取らずに描けます。
+
+| データ | 列 |
+| --- | --- |
+| 三角形 | `id`、重心 `x`・`y`・`z`、`area`、頂点 `x1`・`y1`・`z1`・`x2`・…・`z3`、値 |
+| 四面体 | `id`、重心 `x`・`y`・`z`、`volume`、頂点 `x1`・`y1`・`z1`・`x2`・…・`z4`、値 |
+
+`id` は要素の番号で、識別列にします。
+行の表には `reduce` も `trigger` も使えません。要素の番号を軸にした1次元の格子としても登録しておくと、合計や最大値を取り出せます。
+
+## シミュレーションに書くこと
+
+順序は次のとおりです。`[export]` が無い計算では、どれも呼びません。
+
+1. 入力ファイルを読む。これはMPIを初期化する前に済ませる。
+2. `[export]` の表を読ませる。間違いがあれば、メッセージを表示して止まる。
+3. 受け手を起動する。受け手になるプロセスは、ここから戻らない。
+4. Contextを開き、以後の通信には、返されたコミュニケータを使う。
+5. 量を登録し、ステップごとに渡す（[シミュレーションに書くこと](EXPORT.md#シミュレーションに書くこと)）。
+
+### C・C++
+
+表は、JSONの文にして渡します。TOMLを読むライブラリの多くは、表をJSONに書き出せます。
+
+```c
+const char *provides =
+    "grid phi x y z\n"                  /* 格子：名前と軸 */
+    "rows particles x y z vx id\n";     /* 行の表：名前と列 */
+cotocoa_export *table;
+
+if (cotocoa_export_read("simulation", json, provides, &table, &error) ||
+    cotocoa_export_launch(table, &error)) {
+    if (cotocoa_launch_rank() <= 0) fprintf(stderr, "%s\n", error.message);
+    exit(1);
+}
+MPI_Init(&argc, &argv);
+if (cotocoa_open("simulation", cotocoa_export_plan(table), &ctx, &error)) cotocoa_abort(ctx, &error);
+cotocoa_export_release(table);
+```
+
+| 関数 | 用途 |
+| --- | --- |
+| `cotocoa_export_read(program, settings, provides, &table, &error)` | 表を読んで検査する。MPIの関数は呼ばないので、入力を確かめるだけの起動でも使える |
+| `cotocoa_export_launch(table, &error)` | `command` のある受け手を起動する。`MPI_Init` より前に、全プロセスで呼ぶ |
+| `cotocoa_export_plan(table)` | `cotocoa_open` に渡すテキスト。`release` まで使える |
+| `cotocoa_export_ranks(table)` | 起動する受け手が使うプロセス数の合計 |
+| `cotocoa_export_release(table)` | 手放す |
+
+`provides` は、送れる量の一覧です。渡すと、量・軸・列の名前の間違いが、MPIを始める前に分かります。
+`NULL` にすると、`define` のときに調べます。
+
+エラーメッセージは、どの接続のことかを含みます。
+
+```text
+[export] connection 2 (rho -> viewer.slice): the simulation has no quantity rho; it has phi, particles
+```
+
+### Fortran（toml-f）
+
+[toml-f](https://github.com/toml-f/toml-f)で入力を読むシミュレーションは、`cotocoa_toml` モジュールを使えます。
+
+```fortran
+use cotocoa
+use cotocoa_toml, only: ctca_read_export
+
+type(ctca_export) :: table
+type(ctca_status) :: status
+
+call ctca_read_export(document, 'simulation', provides, table, status)   ! document は toml_table
+if (status%code /= 0) error stop trim(status%message)
+if (table%given()) then
+  call ctca_export_launch(table)
+  call MPI_Init(ierr)
+  call ctx%open('simulation', plan=table%plan())
+end if
+```
+
+`ctca_read_export` は、読んだ `[export]` を `document` から取り除きます。後で「知らない項目」を調べるときに、残っていません。
+
+このモジュールは、fpmで使うと一緒にビルドされます。
+CMakeでビルドするライブラリには入らないので、[src/cotocoa_toml_mod.f90](../src/cotocoa_toml_mod.f90)を自分のソースに加えてください。
+別の方法で読むときは、JSONの文を作って `table%read(program, json, provides, status)` を呼びます。
+
+### 計算に時間がかかる列
+
+行の表の列のうち、求めるのに時間がかかるものは、要るときだけ計算できます。
+`wants` の後に `cotocoa_rows_needs`（Fortranは `ctx%rows_needs`）を呼ぶと、そのステップでその列を読む接続があるかが分かります。
+読む接続が無ければ、列の値は何でもよく、Cでは `data` を `NULL` にできます。
+
+```fortran
+if (ctx%wants('surface', step)) then
+  if (ctx%rows_needs('surface', 5)) call compute_potential(potential)    ! 5番目の列
+  call ctx%rows_begin('surface', step, columns)
+  ...
+```
+
+### MPIを使わないビルド
+
+MPIのないビルドも持つシミュレーションは、fpmの依存にCoToCoAを加えたままにできます。
+`mpi.h` が見つからないコンパイラでは、設定を読む部分だけがコンパイルされます。
+`cotocoa_table` モジュールと `cotocoa_toml` モジュールは、MPIなしでも使えます。
+`cotocoa` モジュールを使う部分は、`#ifdef` などで外してください。
+
+## 入力ファイルの検査（JSON Schema）
+
+[schema/export.schema.json](../schema/export.schema.json)に、`[export]` の表のJSON Schemaがあります。
+エディタの補完や、実行前の検査に使えます。
+
+自分の入力ファイルのschemaには、`$defs` を写して `#/$defs/export` を参照し、次のものを書き足します。
+
+- `export_connection` の `from`：量の名前の候補
+- `export` の `properties`：固有の項目があれば、その副表
+
+名前の食い違いや条件の文の誤りなど、schemaで表せないものは、`cotocoa_export_read` が見つけます。

@@ -1,6 +1,7 @@
 /* For programs that decide before MPI_Init what a process of the job shall be. */
 #define _POSIX_C_SOURCE 200809L
 #include "cotocoa_internal.h"
+#ifndef COTOCOA_WITHOUT_MPI
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -90,3 +91,18 @@ int cotocoa_launch(const char *command,cotocoa_error *error)
     if(told<2 || !WIFEXITED(status) || WEXITSTATUS(status)) end_as(command,status,told>0);
     _exit(EXIT_SUCCESS);
 }
+int cotocoa_export_launch(const cotocoa_export *x,cotocoa_error *error)
+{
+    const char *run=getenv("COTOCOA_PLAN"); int ranks=cotocoa_export_ranks(x),size=cotocoa_launch_size(),rank=cotocoa_launch_rank();
+    if(!x) return ctco_fail(error,COTOCOA_INVALID,"launch requires what cotocoa_export_read returned");
+    if(run && *run) return ctco_fail(error,COTOCOA_STATE,"the job already has a CoToCoA configuration (COTOCOA_PLAN); remove [export] from the input");
+    if(!ranks) return COTOCOA_OK;
+    if(size<0 || rank<0) return ctco_fail(error,COTOCOA_STATE,"[export]: this MPI launcher does not tell a process its rank before MPI_Init; "
+        "remove command and start the programs yourself, as in mpiexec -n 8 SIMULATION : -n 1 PROGRAM");
+    if(size<=ranks) return ctco_fail(error,COTOCOA_STATE,"[export]: the programs take the last %d ranks, and none of the %d ranks of the job is left for the simulation",ranks,size);
+    int first=size-ranks;
+    for(int i=0;i<x->program_count;first+=x->programs[i++].ranks)
+        if(rank>=first && rank<first+x->programs[i].ranks) return cotocoa_launch(x->programs[i].command,error);
+    return COTOCOA_OK;
+}
+#endif

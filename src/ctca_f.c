@@ -1,4 +1,6 @@
 // Intermediate interface for Fortran
+#include "cotocoa_plan.h"
+#ifndef COTOCOA_WITHOUT_MPI
 #include <stddef.h>
 #include <ctca.h>
 #include <mpi.h>
@@ -295,4 +297,4 @@ void ctcaw_prof_stop_calc_f()
 {
     CTCAW_prof_stop_calc();
 }
-
+#endif

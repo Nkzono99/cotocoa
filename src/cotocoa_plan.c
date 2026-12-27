@@ -3,11 +3,24 @@
 #include <errno.h>
 #include <limits.h>
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define MAX_WORDS 72
+
+int ctco_fail(cotocoa_error *error,int code,const char *format,...)
+{
+    if(error) {
+        va_list args;
+        error->code=code;
+        va_start(args,format);
+        vsnprintf(error->message,sizeof(error->message),format,args);
+        va_end(args);
+    }
+    return code;
+}
 
 size_t ctco_itemsize(int dtype)
 {
@@ -252,7 +265,7 @@ static const char *validate(ctco_plan *p)
 {
     int produces[COTOCOA_MAX_PROGRAMS]={0},consumes[COTOCOA_MAX_PROGRAMS]={0};
     for(int i=0;i<p->connection_count;++i) {
-        ctco_connection *c=&p->connections[i]; ctco_extract *x=&c->extract;
+        ctco_connection *c=&p->connections[i]; ctco_extract *x=&c->extract; p->failure.connection=i+1;
         if(!c->source_port[0] || !c->target_port[0]) return "a connection needs `from` and `to`";
         produces[c->producer]=consumes[c->consumer]=1;
         if(c->kind==CTCO_TASK && (c->delivery!=CTCO_ALL || x->given)) return "a task connection delivers every array as it was submitted";
@@ -267,6 +280,7 @@ static const char *validate(ctco_plan *p)
                (c->kind==CTCO_TASK || b->kind==CTCO_TASK)) return "a task port has one destination";
         }
     }
+    p->failure.connection=0;
     for(int i=0;i<p->program_count;++i) {
         ctco_program *a=&p->programs[i];
         if(produces[i]==consumes[i]) return produces[i] ? "a program cannot both send and receive" : "a program has no connection";
@@ -294,9 +308,10 @@ int ctco_plan_parse(const char *text,ctco_plan *p,cotocoa_error *error)
     char line[4096],shown[160]="";
     while(text && *text) {
         size_t length=strcspn(text,"\n"); ++number;
+        snprintf(shown,sizeof(shown),"%.*s",(int)(length<150 ? length : 150),text);
         if(length>=sizeof(line)) { reason="line too long"; goto bad; }
         memcpy(line,text,length); line[length]='\0';
-        text+=length+(text[length]=='\n'); snprintf(shown,sizeof(shown),"%.150s",line);
+        text+=length+(text[length]=='\n');
         char *rest=line+strspn(line," "); rest+=strcspn(rest," "); rest+=strspn(rest," ");
         char value[4096]; strcpy(value,rest);
         char *w[MAX_WORDS],*state=NULL; int n=0;
@@ -326,10 +341,56 @@ int ctco_plan_parse(const char *text,ctco_plan *p,cotocoa_error *error)
     number=0; reason=p->connection_count ? validate(p) : "no connection";
     if(!reason) return COTOCOA_OK;
 bad:
-    if(error) {
-        error->code=COTOCOA_INVALID;
-        if(number) snprintf(error->message,sizeof(error->message),"plan line %d, \"%s\": %s",number,shown,reason);
-        else snprintf(error->message,sizeof(error->message),"plan: %s",reason);
+    p->failure.reason=reason;
+    if(number) { strcpy(p->failure.line,shown); p->failure.connection=p->connection_count; }
+    ctco_plan_free(p);
+    return number ? ctco_fail(error,COTOCOA_INVALID,"plan line %d, \"%s\": %s",number,shown,reason) : ctco_fail(error,COTOCOA_INVALID,"plan: %s",reason);
+}
+
+static int among(const char (*names)[64],int count,const char *name)
+{
+    for(int i=0;i<count;++i) if(!strcmp(names[i],name)) return 1;
+    return 0;
+}
+static int unsuitable(char *reason,size_t size,const char *format,...)
+{ va_list args; va_start(args,format); vsnprintf(reason,size,format,args); va_end(args); return 0; }
+static void listed(const char (*names)[64],int count,char *out,size_t size)
+{
+    size_t n=0; out[0]='\0';
+    for(int i=0;i<count && n<size;++i) n+=(size_t)snprintf(out+n,size-n,"%s%s",i ? ", " : "",names[i]);
+}
+int ctco_check_source(const ctco_connection *c,int form,const char (*names)[64],int count,char *reason,size_t size)
+{
+    const ctco_extract *x=&c->extract; const char *port=c->source_port; char all[384]; listed(names,count,all,sizeof(all));
+    if(form==COTOCOA_GRID) {
+        if(x->where) return unsuitable(reason,size,"%s is a grid; a selection with and, or, not is for rows. Give a range for each axis",port);
+        if(x->column_count || x->sample!=1) return unsuitable(reason,size,"%s is a grid; columns and sample are for rows",port);
+        if(x->point_count && x->point_ndim!=count) return unsuitable(reason,size,"points need %d coordinates",count);
+        for(int i=0;i<x->range_count;++i) if(!among(names,count,x->ranges[i].name))
+            return unsuitable(reason,size,"the grid has no axis '%s'; it has %s",x->ranges[i].name,all);
+        for(int i=0;i<x->over_count;++i) if(!among(names,count,x->over[i]))
+            return unsuitable(reason,size,"cannot reduce over '%s'; the grid has %s",x->over[i],all);
+        return 1;
     }
-    ctco_plan_free(p); return COTOCOA_INVALID;
+    if(x->reduce || x->point_count) return unsuitable(reason,size,"%s has rows; reduce and points are for grids",port);
+    const char *missing=NULL;
+    for(int i=0;i<x->column_count;++i) if(!among(names,count,x->columns[i])) missing=x->columns[i];
+    for(int i=0;x->where && i<x->where->term_count;++i) {
+        const ctco_term *t=&x->where->terms[i];
+        if(t->op<CTCO_AND && !among(names,count,t->name)) missing=t->name;
+    }
+    for(int i=0;i<x->range_count;++i) {
+        const ctco_range *r=&x->ranges[i];
+        if(!among(names,count,r->name)) missing=r->name;
+        else if(r->stride!=1 || r->high<r->low) return unsuitable(reason,size,"the range of column %s needs [low, high]",r->name);
+    }
+    return missing ? unsuitable(reason,size,"%s has no column '%s'; it has %s",port,missing,all) : 1;
+}
+int ctco_check_watched(const ctco_quantity *q,int form,const char (*names)[64],int count,char *reason,size_t size)
+{
+    if(form!=COTOCOA_GRID) return unsuitable(reason,size,"a trigger watches a grid, not the rows of %s",q->port);
+    char all[384]; listed(names,count,all,sizeof(all));
+    for(int i=0;i<q->range_count;++i) if(!among(names,count,q->ranges[i].name))
+        return unsuitable(reason,size,"the grid has no axis '%s'; it has %s",q->ranges[i].name,all);
+    return 1;
 }

@@ -1,0 +1,10 @@
+# A simulation that reads its input with toml-f, built with fpm and without MPI:
+#   FPM_FC=gfortran FPM_CC=gcc fpm run --directory tests/toml-consumer
+name = "toml_consumer"
+
+[build]
+external-modules = ["mpi"]
+
+[dependencies]
+ctca = { path = "../.." }
+toml-f = { git = "https://github.com/toml-f/toml-f.git", tag = "v0.5.1" }

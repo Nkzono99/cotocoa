@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "cotocoa_internal.h"
+#ifndef COTOCOA_WITHOUT_MPI
 #include <limits.h>
 #include <math.h>
 #include <stdarg.h>
@@ -53,17 +54,6 @@ static void idle(cotocoa_context *ctx,const char *operation,double started)
     if(!arriving || ++ctx->looks%256==0) { struct timespec pause={0,100000}; nanosleep(&pause,NULL); }
 }
 
-int ctco_fail(cotocoa_error *error,int code,const char *format,...)
-{
-    if(error) {
-        va_list args;
-        error->code=code;
-        va_start(args,format);
-        vsnprintf(error->message,sizeof(error->message),format,args);
-        va_end(args);
-    }
-    return code;
-}
 void cotocoa_abort(cotocoa_context *ctx,const cotocoa_error *error)
 {
     int initialized=0,finalized=0,rank=-1;
@@ -765,3 +755,4 @@ int cotocoa_close(cotocoa_context *ctx,cotocoa_error *e)
     ctco_shared_close(ctx->probe);
     int owns=ctx->owns_mpi; free(ctx->arrivals); free(ctx->routes); ctco_plan_free(p); free(ctx); if(owns) MPI_Finalize(); return COTOCOA_OK;
 }
+#endif

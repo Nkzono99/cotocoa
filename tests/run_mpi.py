@@ -243,6 +243,21 @@ def launch():
         f'{sys.executable} {ROOT/"tests/export.py"} viewer'],
         {'COTOCOA_TEST_PLAN': hasty, 'COTOCOA_TEST_START': '1', 'COTOCOA_TEST_START_MPI': '1'},
         failure='timeout waiting for the other programs of the job to open a context', timeout=60)
+    # [export] of the simulation's own input: the last ranks become `first` and then `second`, which this table names in the other order.
+    viewer = f'{sys.executable} {ROOT/"tests/table.py"}'
+    table = {'programs': {'second': {'command': f'{viewer} second', 'ranks': 2}, 'first': {'command': f'exec {viewer} "first"'}}, 'connections': [
+        {'from': 'cells', 'to': 'first.slow', 'columns': ['slow'], 'every': 4}, {'from': 'sim.cells', 'to': 'first.some', 'columns': ['x'], 'every': 3, 'selection': 'slow > 450'},
+        {'from': 'cells', 'to': 'second.cells', 'columns': ['id', 'x'], 'every': 5}, {'from': 'wave', 'to': 'second.sum', 'reduce': 'sum'}]}
+    start, env_table = ['srun', '--kill-on-bad-exit=1', '-n'], {'COTOCOA_TEST_TABLE': json.dumps(table)}
+    text = execute('launch-export-table', [*start, '6', str(BUILD/'tests/table_fortran')], env_table)
+    assert 'PASS first' in text and 'PASS second' in text, text
+    execute('launch-export-table-ranks', [*start, '3', str(BUILD/'tests/table_fortran')], env_table,
+            failure='the programs take the last 3 ranks, and none of the 3 ranks of the job is left for the simulation')
+    execute('launch-export-table-twice', [*start, '4', str(BUILD/'tests/table_fortran')], {**env_table, 'COTOCOA_PLAN': 'some.plan'},
+            failure='the job already has a CoToCoA configuration (COTOCOA_PLAN); remove [export] from the input')
+    table['connections'][0]['columns'] = ['id', 'fast']
+    execute('launch-export-table-wrong', [*start, '4', str(BUILD/'tests/table_fortran')], {'COTOCOA_TEST_TABLE': json.dumps(table)},
+            failure="[export] connection 1 (cells -> first.slow): cells has no column 'fast'; it has id, x, slow")
     execute('launch-no-plan', _launch_command('slurm', steps, OUTPUT, 8, 'none'), failure='no program brought a plan')
     path = OUTPUT/'launch-probe.yaml'
     plan = OUTPUT/'launch-probe-run/cotocoa.plan'

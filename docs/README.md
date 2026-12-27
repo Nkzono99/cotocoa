@@ -19,6 +19,7 @@ CoToCoAは、Fortran・C・Pythonのプログラムを1つのMPIジョブの中�
 | [Fortranから使う](GUIDE-FORTRAN.md) | 送信側・受信側のプログラム例、手続きの一覧、ビルド方法 |
 | [Cから使う](GUIDE-C.md) | 送信側・受信側のプログラム例、関数の一覧、ビルド方法 |
 | [Pythonから使う](GUIDE-PYTHON.md) | 送信側・受信側のプログラム例、クラスとメソッドの一覧 |
+| [入力ファイルに書く [export]](EXPORT-TABLE.md) | シミュレーションの入力ファイルで接続の設定を受け付けるための、共通の書式と作り方 |
 | [設定ファイル](CONFIGURATION.md) | YAMLの全項目、既定値、上限、planの書式 |
 | [起動と実行状態の確認](RUNNING.md) | `cotocoa` コマンド、Slurmでの起動、自分で起動する方法、実行状態の見方 |
 

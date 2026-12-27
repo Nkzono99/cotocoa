@@ -61,6 +61,27 @@ cotocoa: rank=2 program=analysis: receive: complete the previous message first
 | `... is a libcotocoa of another version than the Python package` | 環境変数 `COTOCOA_LIBRARY` が古いライブラリを指している。`unset COTOCOA_LIBRARY` で消す |
 | `cannot load libcotocoa; install cotocoa with pip, build it with CMake or set COTOCOA_LIBRARY` | Pythonからライブラリを読み込めない。メッセージの後半に理由が出る。`libmpi` が見つからないときは、インストールしたときと同じMPIの環境（モジュール）にする。`pip install -e .` で入れた場合は、`build/libcotocoa.so` があるか確認する |
 
+### 入力ファイルの [export] のエラー
+
+`[export]` で始まるメッセージは、シミュレーションの入力ファイルに書いた設定についてのものです
+（[入力ファイルに書く [export]](EXPORT-TABLE.md)）。接続の番号は、書いた順に1から数えます。
+
+| メッセージ | 原因と対処 |
+| --- | --- |
+| `unknown key ... (known: ...)` | 知らない項目名。綴りを確かめる |
+| `the simulation has no quantity ...; it has ...` | `from` か `trigger` の量の名前が、シミュレーションの送れる量にない |
+| `not valid: every 0` など | 後ろに示された項目の値が正しくない |
+| `the programs take the last N ranks, and none of the M ranks of the job is left` | ジョブのプロセス数が足りない。受け手の分を足して起動する |
+| `this MPI launcher does not tell a process its rank before MPI_Init` | `command` による起動が使えない環境。`command` を消し、受け手を自分で並べて起動する |
+| `the job already has a CoToCoA configuration (COTOCOA_PLAN)` | `cotocoa run` で起動した計算の入力に `[export]` がある。どちらかだけにする |
+
+### リンクのエラー
+
+**`undefined reference to 'cotocoa_open'`**（fpmでビルドしたとき）
+
+Cのコンパイラから `mpi.h` が見えず、[設定を読む部分だけ](EXPORT-TABLE.md#mpiを使わないビルド)がコンパイルされています。
+`FPM_CC` に、MPIのCコンパイラ（`mpicc`・`mpiicx` など）を指定してください。
+
 ### 起動直後のエラー
 
 **`no program brought a plan: start the job with ...`**

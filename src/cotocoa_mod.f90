@@ -1,19 +1,16 @@
 module cotocoa
   use, intrinsic :: iso_c_binding
+  use cotocoa_table, only: c_error, ctca_export, ctca_status, set_status
   implicit none
   private
   public :: ctca_context, ctca_message, ctca_status, ctca_ticket, ctca_assembler
   public :: ctca_column, ctca_row_filter, ctca_column_of
   public :: ctca_launch_rank, ctca_launch_size, ctca_launch
+  public :: ctca_export, ctca_export_launch
   integer, parameter, public :: COTOCOA_FLOAT64=1, COTOCOA_FLOAT32=2, COTOCOA_INT32=3
   integer, parameter, public :: COTOCOA_STREAM=0, COTOCOA_TASK=1
   integer, parameter, public :: COTOCOA_ALL=0, COTOCOA_LATEST=1
   integer, parameter, public :: COTOCOA_ARRAY=0, COTOCOA_GRID=1, COTOCOA_ROWS=2
-
-  type, bind(c) :: c_error
-    integer(c_int) :: code
-    character(c_char) :: message(512)
-  end type
 
   type, bind(c) :: c_view
     type(c_ptr) :: data
@@ -70,11 +67,6 @@ module cotocoa
     module procedure column_real64, column_real32, column_int32, column_int64
   end interface
 
-  type :: ctca_status
-    integer :: code = 0
-    character(len=512) :: message = ''
-  end type
-
   type :: ctca_ticket
     private
     type(c_ptr) :: handle=c_null_ptr
@@ -129,6 +121,7 @@ module cotocoa
     generic :: publish => publish_real64_1, publish_real64_2, publish_real64_3, &
                          publish_real32_1, publish_real32_2, publish_real32_3, &
                          publish_int32_1, publish_int32_2, publish_int32_3
+    procedure :: rows_needs => context_rows_needs
     procedure :: rows_begin => context_rows_begin
     procedure :: rows_scan => context_rows_scan
     procedure :: publish_rows => context_publish_rows
@@ -357,6 +350,15 @@ module cotocoa
       type(c_error), intent(out) :: error
       integer(c_int) :: rc
     end function
+    function c_rows_needs(ctx, name, column, needed, error) bind(c, name='cotocoa_rows_needs') result(rc)
+      import
+      type(c_ptr), value :: ctx
+      character(c_char), intent(in) :: name(*)
+      integer(c_int), value :: column
+      integer(c_int), intent(out) :: needed
+      type(c_error), intent(out) :: error
+      integer(c_int) :: rc
+    end function
     function c_rows_begin(ctx, name, step, columns, filters, filter, lanes, error) &
         bind(c, name='cotocoa_rows_begin') result(rc)
       import
@@ -420,6 +422,12 @@ module cotocoa
     function c_exec(command, error) bind(c, name='cotocoa_launch') result(rc)
       import
       character(c_char), intent(in) :: command(*)
+      type(c_error), intent(out) :: error
+      integer(c_int) :: rc
+    end function
+    function c_export_launch(table, error) bind(c, name='cotocoa_export_launch') result(rc)
+      import
+      type(c_ptr), value :: table
       type(c_error), intent(out) :: error
       integer(c_int) :: rc
     end function
@@ -512,16 +520,8 @@ contains
     type(c_error), intent(in) :: error
     type(c_ptr), intent(in) :: ctx
     type(ctca_status), optional, intent(out) :: status
-    integer :: i
     if (present(status)) then
-      status%code = rc
-      status%message = ''
-      if (rc < 0) then
-        do i = 1, size(error%message)
-          if (error%message(i) == c_null_char) exit
-          status%message(i:i) = error%message(i)
-        end do
-      end if
+      call set_status(rc, error, status)
     else if (rc < 0) then
       call c_abort(ctx, error)
     end if
@@ -570,6 +570,17 @@ contains
     type(c_error) :: error
     integer(c_int) :: rc
     rc = c_exec(trim(command)//c_null_char, error)
+    call report(rc, error, c_null_ptr, status)
+  end subroutine
+
+  !> Before MPI_Init, on every process: the last ranks of the job become the programs of [export] that have a command,
+  !> and do not return. The others are the simulation.
+  subroutine ctca_export_launch(table, status)
+    type(ctca_export), intent(in) :: table
+    type(ctca_status), optional, intent(out) :: status
+    type(c_error) :: error
+    integer(c_int) :: rc
+    rc = c_export_launch(table%c_handle(), error)
     call report(rc, error, c_null_ptr, status)
   end subroutine
 
@@ -724,6 +735,21 @@ contains
     rc = c_needed(self%handle, trim(name)//c_null_char, offset, shape, error)
     call report(rc, error, self%handle, status)
   end subroutine
+
+  !> After wants: whether a connection reads this column, counted from 1, at that step. If not, its values do not matter.
+  function context_rows_needs(self, name, column, status) result(needed)
+    class(ctca_context), intent(in) :: self
+    character(len=*), intent(in) :: name
+    integer, intent(in) :: column
+    type(ctca_status), optional, intent(out) :: status
+    logical :: needed
+    type(c_error) :: error
+    integer(c_int) :: rc, flag
+    flag = 0
+    rc = c_rows_needs(self%handle, trim(name)//c_null_char, int(column - 1, c_int), flag, error)
+    needed = flag /= 0
+    call report(rc, error, self%handle, status)
+  end function
 
   !> columns in the order of define_rows; lanes: how many threads will scan.
   subroutine context_rows_begin(self, name, step, columns, filters, lanes, status)

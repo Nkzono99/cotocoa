@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "cotocoa_internal.h"
+#ifndef COTOCOA_WITHOUT_MPI
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
@@ -114,3 +115,4 @@ void ctco_status(cotocoa_context *ctx,const char *phase,const char *detail,int f
     pthread_cond_signal(&s->changed); pthread_mutex_unlock(&s->lock);
     ctx->last_status=now; ctx->status_due=0; ctx->status_waits=!back;
 }
+#endif
