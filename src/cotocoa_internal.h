@@ -1,7 +1,7 @@
 #ifndef COTOCOA_INTERNAL_H
 #define COTOCOA_INTERNAL_H
-#include "cotocoa.h"
 #include "cotocoa_plan.h"
+#ifndef COTOCOA_WITHOUT_MPI
 #include <stdatomic.h>
 
 /* All traffic between programs is point to point on data_comm. A producer sends a
@@ -144,7 +144,6 @@ struct cotocoa_context {
 };
 
 /* cotocoa.c */
-int ctco_fail(cotocoa_error *error, int code, const char *format, ...);
 void ctco_tell_launcher(char event);
 void ctco_waited(double started);      /* add the time since then to cotocoa_waited */
 void ctco_fatal(cotocoa_context *ctx, const char *format, ...);
@@ -201,4 +200,5 @@ void ctco_replies_finish(cotocoa_context *ctx);
 void ctco_inputs_finish(cotocoa_context *ctx);
 /* Keep the value in `spare` for a step that this rank has not come to. */
 void ctco_keep_early(cotocoa_context *ctx, size_t bytes);
+#endif
 #endif

@@ -7,6 +7,7 @@
  * Linux), the data goes by message from ordinary memory. */
 #define _GNU_SOURCE
 #include "cotocoa_internal.h"
+#ifndef COTOCOA_WITHOUT_MPI
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -63,4 +64,5 @@ void ctco_shared_close(int fd) { (void)fd; }
 int ctco_shared_reaches(int pid,int fd,const char *name) { (void)pid; (void)fd; (void)name; return 0; }
 char *ctco_shared_map(int pid,int fd,int slot,size_t bytes) { (void)pid; (void)fd; (void)slot; (void)bytes; return NULL; }
 void ctco_shared_unmap(char *data,size_t bytes) { (void)data; (void)bytes; }
+#endif
 #endif

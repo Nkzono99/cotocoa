@@ -1,6 +1,8 @@
 // CoToCoA (Code To Code Adapter)
 //  A framework to connect a requester program to multiple worker programs via a coupler program
 
+#include "cotocoa_plan.h"
+#ifndef COTOCOA_WITHOUT_MPI
 #include <mpi.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -2527,5 +2529,4 @@ int CTCAW_prof_stop_calc()
 
     prof_wrk_times[PROF_WRK_CALC] += MPI_Wtime() - prof_calc_stime;
 }
-
-
+#endif

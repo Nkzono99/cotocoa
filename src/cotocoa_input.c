@@ -7,6 +7,7 @@
  * values can be asked for in advance; they come back in any order. */
 #define _POSIX_C_SOURCE 200809L
 #include "cotocoa_internal.h"
+#ifndef COTOCOA_WITHOUT_MPI
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>
@@ -296,3 +297,4 @@ int cotocoa_answer(cotocoa_context *ctx,const cotocoa_question *q,const cotocoa_
     p->next=ctx->replies; ctx->replies=p;
     return COTOCOA_OK;
 }
+#endif

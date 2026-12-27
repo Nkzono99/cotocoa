@@ -9,6 +9,7 @@
  * whether a `latest` connection has room is decided one step ahead, and the value of
  * a trigger is reduced while the program goes on. */
 #include "cotocoa_internal.h"
+#ifndef COTOCOA_WITHOUT_MPI
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>
@@ -152,19 +153,12 @@ static int axis_of(const cotocoa_grid *g,const char *name)
     for(int d=0;d<g->ndim;++d) if(!strcmp(g->axes[d],name)) return d;
     return -1;
 }
-static void axis_names(const cotocoa_grid *g,char *out)
-{
-    out[0]='\0';
-    for(int d=0;d<g->ndim;++d) { if(d) strcat(out,", "); strcat(out,g->axes[d]); }
-}
-/* Turn the configured ranges into grid points. Negative positions count from the end. */
+/* Turn the configured ranges, whose axes exist, into grid points. Negative positions count from the end. */
 static int choose(const char *where,const cotocoa_grid *g,const ctco_range *ranges,int count,selection *s,cotocoa_error *error)
 {
-    char names[256]; axis_names(g,names);
     for(int d=0;d<3;++d) { s->low[d]=0; s->stride[d]=1; s->count[d]=d<g->ndim ? g->shape[d] : 1; s->fixed[d]=d>=g->ndim; }
     for(int i=0;i<count;++i) {
         const ctco_range *r=&ranges[i]; int d=axis_of(g,r->name);
-        if(d<0) return ctco_fail(error,COTOCOA_INVALID,"connection %s: the grid has no axis '%s'; it has %s",where,r->name,names);
         double low=r->low<0 ? r->low+(double)g->shape[d] : r->low,high=r->high<0 ? r->high+(double)g->shape[d] : r->high;
         if(low!=floor(low) || high!=floor(high) || low<0 || high<low || high>(double)(g->shape[d]-1))
             return ctco_fail(error,COTOCOA_INVALID,"connection %s: selection %s [%g, %g] is not within the grid points 0 to %lld",
@@ -198,7 +192,6 @@ static void widen(export *e,int d,int64_t low,int64_t high)
 static int choose_points(cotocoa_context *ctx,export *e,const cotocoa_grid *g,cotocoa_error *error)
 {
     ctco_connection *c=connection_of(ctx,e); ctco_extract *x=&c->extract;
-    if(x->point_ndim!=g->ndim) return ctco_fail(error,COTOCOA_INVALID,"connection %s: points need %d coordinates",c->name,g->ndim);
     e->combine=CTCO_SUM; e->out_ndim=1; e->out_shape[0]=x->point_count;
     int64_t first=x->point_count,last=-1; size_t capacity=0;
     for(int64_t p=0;p<x->point_count;++p) {
@@ -234,8 +227,8 @@ static int choose_points(cotocoa_context *ctx,export *e,const cotocoa_grid *g,co
 static int choose_grid(cotocoa_context *ctx,export *e,const cotocoa_grid *g,char out_axes[3][64],cotocoa_error *error)
 {
     ctco_connection *c=connection_of(ctx,e); ctco_extract *x=&c->extract;
-    if(x->where) return ctco_fail(error,COTOCOA_INVALID,"connection %s: %s is a grid; a selection with and, or, not is for rows. Give a range for each axis",c->name,c->source_port);
-    if(x->column_count || x->sample!=1) return ctco_fail(error,COTOCOA_INVALID,"connection %s: %s is a grid; columns and sample are for rows",c->name,c->source_port);
+    char reason[512];
+    if(!ctco_check_source(c,COTOCOA_GRID,(const char (*)[64])g->axes,g->ndim,reason,sizeof(reason))) return ctco_fail(error,COTOCOA_INVALID,"connection %s: %s",c->name,reason);
     for(int d=0;d<3;++d) { e->needed_low[d]=INT64_MAX; e->needed_high[d]=-1; e->part_shape[d]=e->out_shape[d]=1; }
     e->dtype=x->dtype ? x->dtype : g->dtype;
     if(!x->dtype && g->dtype==COTOCOA_INT32 && (x->point_count || x->reduce>=CTCO_SUM)) e->dtype=COTOCOA_FLOAT64;
@@ -244,11 +237,7 @@ static int choose_grid(cotocoa_context *ctx,export *e,const cotocoa_grid *g,char
     if(x->reduce) {
         e->combine=x->reduce==CTCO_MEAN ? CTCO_SUM : x->reduce;
         for(int d=0;d<g->ndim && !x->over_count;++d) e->reduced[d]=1;
-        for(int i=0;i<x->over_count;++i) {
-            int d=axis_of(g,x->over[i]); char names[256]; axis_names(g,names);
-            if(d<0) return ctco_fail(error,COTOCOA_INVALID,"connection %s: cannot reduce over '%s'; the grid has %s",c->name,x->over[i],names);
-            e->reduced[d]=1;
-        }
+        for(int i=0;i<x->over_count;++i) e->reduced[axis_of(g,x->over[i])]=1;
     }
     e->wire=e->combine ? COTOCOA_FLOAT64 : e->dtype;
     if(e->wire!=g->dtype && e->wire!=COTOCOA_FLOAT64 && g->dtype!=COTOCOA_FLOAT64)
@@ -354,12 +343,16 @@ int cotocoa_define_grid(cotocoa_context *ctx,const char *name,const cotocoa_grid
         }
         for(int k=0;k<e->watch_count;++k) {
             watch *w=&e->watches[k]; const ctco_quantity *u=&c->extract.trigger->quantities[k]; if(w->port!=number) continue;
+            char reason[512];
+            if(!ctco_check_watched(u,COTOCOA_GRID,(const char (*)[64])g->axes,g->ndim,reason,sizeof(reason))) return ctco_fail(error,COTOCOA_INVALID,"connection %s: %s",c->name,reason);
             if((rc=choose(c->name,g,u->ranges,u->range_count,&w->chosen,error))) return rc;
             intersect(g,&w->chosen,&w->mine); w->points=(double)w->chosen.count[0]*(double)w->chosen.count[1]*(double)w->chosen.count[2];
         }
     }
     return COTOCOA_OK;
 }
+static int column_of(const port *q,const char *name)
+{ int j=0; while(j<q->column_count && strcmp(name,q->columns[j])) ++j; return j; }
 int cotocoa_define_rows(cotocoa_context *ctx,const char *name,int columns,const char *const *names,int id_column,const char *time_unit,cotocoa_error *error)
 {
     port *q=NULL;
@@ -368,38 +361,27 @@ int cotocoa_define_rows(cotocoa_context *ctx,const char *name,int columns,const 
     int used=add_port(ctx,name,COTOCOA_ROWS,&q,error); if(used<=0) return used;
     q->column_count=columns; q->id_column=id_column<0 ? -1 : id_column;
     if(time_unit) snprintf(q->time_unit,64,"%s",time_unit);
-    char listed[1024]="";
-    for(int i=0;i<columns;++i) {
-        snprintf(q->columns[i],64,"%s",names[i]);
-        size_t n=strlen(listed); snprintf(listed+n,sizeof(listed)-n,"%s%s",i ? ", " : "",names[i]);
-    }
+    for(int i=0;i<columns;++i) snprintf(q->columns[i],64,"%s",names[i]);
     struct ctco_exports *x=ctx->exports; int number=x->port_count-1;
     for(int i=0;i<x->count;++i) {
         export *e=&x->list[i]; ctco_connection *c=connection_of(ctx,e); ctco_extract *t=&c->extract;
-        if(watches_port(e,number)) return ctco_fail(error,COTOCOA_INVALID,"connection %s: a trigger watches a grid, not the rows of %s",c->name,name);
+        char reason[512]; int suits=1;
+        for(int k=0;k<e->watch_count && suits;++k)
+            if(e->watches[k].port==number) suits=ctco_check_watched(&t->trigger->quantities[k],COTOCOA_ROWS,(const char (*)[64])q->columns,columns,reason,sizeof(reason));
+        if(e->port==number && suits) suits=ctco_check_source(c,COTOCOA_ROWS,(const char (*)[64])q->columns,columns,reason,sizeof(reason));
+        if(!suits) return ctco_fail(error,COTOCOA_INVALID,"connection %s: %s",c->name,reason);
         if(e->port!=number) continue;
-        if(t->reduce || t->point_count) return ctco_fail(error,COTOCOA_INVALID,"connection %s: %s has rows; reduce and points are for grids",c->name,name);
         e->contributes=1; e->dtype=e->wire=t->dtype ? t->dtype : COTOCOA_FLOAT64;
         e->column_count=t->column_count ? t->column_count : columns; e->id_output=-1;
         for(int k=0;k<e->column_count;++k) {
-            int j=t->column_count ? 0 : k;
-            while(t->column_count && j<columns && strcmp(t->columns[k],q->columns[j])) ++j;
-            if(j==columns) return ctco_fail(error,COTOCOA_INVALID,"connection %s: %s has no column '%s'; it has %s",c->name,name,t->columns[k],listed);
+            int j=t->column_count ? column_of(q,t->columns[k]) : k;
             e->columns[k]=j;
             if(j==q->id_column) e->id_output=k;
         }
         for(int k=0;t->where && k<t->where->term_count;++k) {
-            ctco_term *w=&t->where->terms[k]; if(w->op>=CTCO_AND) continue;
-            int j=0; while(j<columns && strcmp(w->name,q->columns[j])) ++j;
-            if(j==columns) return ctco_fail(error,COTOCOA_INVALID,"connection %s: %s has no column '%s'; it has %s",c->name,name,w->name,listed);
-            w->subject=j;
+            ctco_term *w=&t->where->terms[k]; if(w->op<CTCO_AND) w->subject=column_of(q,w->name);
         }
-        for(int k=0;k<t->range_count;++k) {
-            int j=0; while(j<columns && strcmp(t->ranges[k].name,q->columns[j])) ++j;
-            if(j==columns) return ctco_fail(error,COTOCOA_INVALID,"connection %s: %s has no column '%s'; it has %s",c->name,name,t->ranges[k].name,listed);
-            if(t->ranges[k].stride!=1 || t->ranges[k].high<t->ranges[k].low) return ctco_fail(error,COTOCOA_INVALID,"connection %s: the range of column %s needs [low, high]",c->name,q->columns[j]);
-            e->range_column[k]=j;
-        }
+        for(int k=0;k<t->range_count;++k) e->range_column[k]=column_of(q,t->ranges[k].name);
         char out_axes[3][64]={"row","column",""};
         e->out_ndim=2; e->out_shape[1]=e->column_count; e->out_shape[2]=1;
         build_definition(ctx,e,q,out_axes);
@@ -814,6 +796,22 @@ int cotocoa_publish(cotocoa_context *ctx,const char *name,const cotocoa_array_vi
 
 /* ---- rows --------------------------------------------------------------------- */
 
+int cotocoa_rows_needs(cotocoa_context *ctx,const char *name,int column,int *needed,cotocoa_error *error)
+{
+    int number,rc=ready(ctx,name,&number,error); if(rc) return rc;
+    struct ctco_exports *x=ctx->exports; const port *q=&x->ports[number];
+    if(!needed || q->form!=COTOCOA_ROWS || column<0 || column>=q->column_count) return ctco_fail(error,COTOCOA_INVALID,"rows_needs %s: needs a port of rows and one of its columns",name);
+    *needed=0;
+    for(int i=0;i<x->count;++i) {
+        const export *e=&x->list[i]; if(e->port!=number || !e->active) continue;
+        const ctco_extract *t=&connection_of(ctx,e)->extract;
+        for(int k=0;k<e->column_count;++k) *needed|=e->columns[k]==column;
+        for(int k=0;k<t->range_count;++k) *needed|=e->range_column[k]==column;
+        for(int k=0;t->where && k<t->where->term_count;++k) *needed|=t->where->terms[k].op<CTCO_AND && t->where->terms[k].subject==column;
+        *needed|=t->sample>1 && q->id_column==column;
+    }
+    return COTOCOA_OK;
+}
 int cotocoa_rows_begin(cotocoa_context *ctx,const char *name,int64_t step,const cotocoa_column *columns,int filters,const cotocoa_row_filter *filter,int lanes,cotocoa_error *error)
 {
     int number,rc=ready(ctx,name,&number,error); if(rc) return rc;
@@ -1291,3 +1289,4 @@ const char *cotocoa_message_column(const cotocoa_message *m,int column)
     const int64_t *w=m->origin->words;
     return (const char *)(w+D_HEAD+w[D_PARTS]*PART_WORDS+3*w[D_POINTS]+8*column);
 }
+#endif

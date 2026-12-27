@@ -1,5 +1,11 @@
 #ifndef COTOCOA_PLAN_H
 #define COTOCOA_PLAN_H
+/* A simulation may also be built without MPI. It can still read its settings then; the other files are empty. */
+#if !defined(COTOCOA_WITHOUT_MPI) && defined(__has_include)
+#if !__has_include(<mpi.h>)
+#define COTOCOA_WITHOUT_MPI
+#endif
+#endif
 #include "cotocoa.h"
 #include <stddef.h>
 
@@ -82,9 +88,21 @@ typedef struct {
     int program_count, connection_count;
     ctco_program programs[COTOCOA_MAX_PROGRAMS];
     ctco_connection *connections;
+    /* why ctco_plan_parse failed. connection: 1 for the first one, 0 for none; line: empty if it is not about one */
+    struct { int connection; const char *reason; char line[160]; } failure;
 } ctco_plan;
 
+/* What cotocoa_export_read keeps. */
+struct cotocoa_export {
+    char *plan;
+    int program_count;
+    struct { char *command; int ranks; } programs[COTOCOA_MAX_PROGRAMS];    /* those with a command */
+};
+
+int ctco_fail(cotocoa_error *error, int code, const char *format, ...);
 size_t ctco_itemsize(int dtype);
+/* At most 63 letters, digits, _ and -, with a letter or _ first. */
+int ctco_is_name(const char *text);
 /* The plan is a text of lines `keyword value ...`, written by `cotocoa run` or by a
  * program that takes the connections from its own parameter file:
  *
@@ -110,4 +128,8 @@ size_t ctco_itemsize(int dtype);
  */
 int ctco_plan_parse(const char *text, ctco_plan *plan, cotocoa_error *error);
 void ctco_plan_free(ctco_plan *plan);
+/* Whether a port with these axes (form COTOCOA_GRID) or columns (COTOCOA_ROWS) can serve the connection, or a quantity
+ * of its trigger. Otherwise 0 and the reason. */
+int ctco_check_source(const ctco_connection *c, int form, const char (*names)[64], int count, char *reason, size_t size);
+int ctco_check_watched(const ctco_quantity *q, int form, const char (*names)[64], int count, char *reason, size_t size);
 #endif

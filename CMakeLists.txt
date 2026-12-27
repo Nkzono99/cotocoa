@@ -27,7 +27,7 @@ if(NOT WIN32)
     add_compile_options($<$<COMPILE_LANG_AND_ID:Fortran,IntelLLVM>:-fp-model=precise>)
 endif()
 
-add_library(cotocoa SHARED src/ctca.c src/ctca_f.c src/cotocoa.c src/cotocoa_plan.c src/cotocoa_export.c src/cotocoa_input.c
+add_library(cotocoa SHARED src/ctca.c src/ctca_f.c src/cotocoa.c src/cotocoa_plan.c src/cotocoa_config.c src/cotocoa_export.c src/cotocoa_input.c
     src/cotocoa_assembly.c src/cotocoa_launch.c src/cotocoa_shared.c src/cotocoa_status.c)
 target_compile_features(cotocoa PRIVATE c_std_11)
 target_link_libraries(cotocoa PRIVATE Threads::Threads)
@@ -55,7 +55,7 @@ endif()
 set_target_properties(cotocoa PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION 3)
 
 if(COTOCOA_ENABLE_FORTRAN)
-add_library(cotocoa_fortran src/cotocoa_mod.f90 src/ctca_mod.f90 src/ctca_int8_mod.f90)
+add_library(cotocoa_fortran src/cotocoa_table_mod.f90 src/cotocoa_mod.f90 src/ctca_mod.f90 src/ctca_int8_mod.f90)
 set_target_properties(cotocoa_fortran PROPERTIES
     Fortran_MODULE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/modules)
 target_include_directories(cotocoa_fortran PUBLIC

@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "cotocoa_internal.h"
+#ifndef COTOCOA_WITHOUT_MPI
 #include <limits.h>
 #include <math.h>
 #include <stdarg.h>
@@ -24,6 +25,7 @@ struct cotocoa_ticket {
 };
 static int context_used;
 static cotocoa_context *guard_context;
+static pid_t opened_by;
 
 static const char *program_name(const cotocoa_context *ctx)
 {
@@ -53,17 +55,6 @@ static void idle(cotocoa_context *ctx,const char *operation,double started)
     if(!arriving || ++ctx->looks%256==0) { struct timespec pause={0,100000}; nanosleep(&pause,NULL); }
 }
 
-int ctco_fail(cotocoa_error *error,int code,const char *format,...)
-{
-    if(error) {
-        va_list args;
-        error->code=code;
-        va_start(args,format);
-        vsnprintf(error->message,sizeof(error->message),format,args);
-        va_end(args);
-    }
-    return code;
-}
 void cotocoa_abort(cotocoa_context *ctx,const cotocoa_error *error)
 {
     int initialized=0,finalized=0,rank=-1;
@@ -73,6 +64,7 @@ void cotocoa_abort(cotocoa_context *ctx,const cotocoa_error *error)
     if(ctx && ctx->rank>0) { struct timespec pause={2,0}; nanosleep(&pause,NULL); }
     fprintf(stderr,"cotocoa: rank=%d program=%s: %s\n",rank,program_name(ctx),error ? error->message : "unrecoverable error");
     fflush(stderr);
+    guard_context=NULL;     /* MPI_Abort may call exit */
     if(initialized && !finalized) {
         ctco_status(ctx,"failed",error ? error->message : "unrecoverable error",1);
         if(ctx) ctco_status_end(ctx,2);
@@ -86,6 +78,15 @@ void ctco_fatal(cotocoa_context *ctx,const char *format,...)
     va_start(args,format); vsnprintf(e.message,sizeof(e.message),format,args); va_end(args);
     cotocoa_abort(ctx,&e);
 }
+/* An error stop, say, leaves the other programs waiting for this one, and not every launcher ends them. A process that
+ * the program forked may end as it likes. */
+static void leave(void)
+{
+    int finalized; if(!guard_context || getpid()!=opened_by) return;
+    MPI_Finalized(&finalized); if(!finalized) ctco_fatal(guard_context,"the program ended before it closed its context");
+}
+/* Handlers run in the reverse order: before main, so that those of the program come first. They may close the context. */
+__attribute__((constructor)) static void watch(void) { atexit(leave); }
 /* An error that every rank finds, reported once. */
 static void reject(cotocoa_context *ctx,const char *format,...)
 {
@@ -285,7 +286,7 @@ int cotocoa_open(const char *name,const char *plan,cotocoa_context **out,cotocoa
         if(c->kind==CTCO_TASK && c->producer==ctx->program && !*busy &&
            !(*busy=calloc((size_t)groups_of(&p->programs[c->consumer]),sizeof(int)))) ctco_fatal(ctx,"cannot allocate workers");
     }
-    guard_context=ctx; *out=ctx;
+    guard_context=ctx; opened_by=getpid(); *out=ctx;
     ctco_status(ctx,"open",NULL,1);
     return COTOCOA_OK;
 }
@@ -781,3 +782,4 @@ int cotocoa_close(cotocoa_context *ctx,cotocoa_error *e)
     ctco_shared_close(ctx->probe);
     int owns=ctx->owns_mpi; free(ctx->arrivals); free(ctx->routes); ctco_plan_free(p); free(ctx); if(owns) MPI_Finalize(); return COTOCOA_OK;
 }
+#endif

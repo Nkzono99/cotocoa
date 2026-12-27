@@ -36,6 +36,7 @@ Fortranの型名と手続き名は `ctca_` で始まりますが、従来APIの 
 | このステップに要るか | `ctx%wants` | `cotocoa_wants` | `ctx.wants` |
 | 要る範囲 | `ctx%needed` | `cotocoa_needed` | `ctx.needed` |
 | 格子を渡す | `ctx%publish` | `cotocoa_publish` | `ctx.publish` |
+| その列が要るか | `ctx%rows_needs` | `cotocoa_rows_needs` | — |
 | 行の表を渡す | `ctx%rows_begin`・`rows_scan`・`publish_rows` | `cotocoa_rows_begin`・`cotocoa_rows_scan`・`cotocoa_publish_rows` | `ctx.publish_rows` |
 | 列を表す | `ctca_column_of(array [, scale])` | `cotocoa_column` | 1次元のNumPy配列 |
 | 行を選ぶ条件 | `ctca_row_filter(column, low, high)` | `cotocoa_row_filter` | （渡す前に自分で選ぶ） |
@@ -88,6 +89,9 @@ MPIを初期化する前に使います（[1つの実行ファイルから起動
 
 | 操作 | Fortran | C | Python |
 | --- | --- | --- | --- |
+| [入力ファイルの `[export]`](EXPORT-TABLE.md)を読む | `ctca_read_export`・`table%read` | `cotocoa_export_read` | なし |
+| `[export]` の受け手を起動する | `ctca_export_launch(table)` | `cotocoa_export_launch(table, &error)` | なし |
+| `[export]` のエラーを表示して終わる | `ctca_export_stop(status)` | `cotocoa_export_stop(&error)` | なし |
 | 起動されたジョブの中での番号 | `ctca_launch_rank()` | `cotocoa_launch_rank()` | なし |
 | 起動されたジョブのプロセス数 | `ctca_launch_size()` | `cotocoa_launch_size()` | なし |
 | このプロセスの場所で別のコマンドを動かす | `ctca_launch(command)` | `cotocoa_launch(command, &error)` | なし |
