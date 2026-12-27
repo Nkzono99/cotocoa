@@ -56,8 +56,8 @@ cotocoa: rank=2 program=analysis: receive: complete the previous message first
 | `cotocoa run needs command and ranks` | プログラムの `command` か `ranks` を省いている。省けるのは[自分で起動する場合](RUNNING.md#cotocoa-runを使わずに起動する)だけ |
 | `--launcher slurm requires an existing Slurm allocation` | Slurmのジョブの外で実行している。ジョブスクリプトの中か、対話ジョブの中で実行する |
 | `run/probe must execute on compute resources, not a KUDPC login/transfer node` | KUDPCのログインノードで実行している。計算ノードで実行する |
-| `cotocoa-probe is not executable; build/install it or pass its explicit path` | `probe` で使うプログラムが見つからない。[ビルド](INSTALL.md)したか確認する。別の場所へインストールした場合は `PATH` に加えるか、`--probe` で指定する |
-| `cannot load libcotocoa; build with CMake or set COTOCOA_LIBRARY` | Pythonからライブラリを読み込めない。`build/libcotocoa.so` があるか確認する。別の場所にある場合は環境変数 `COTOCOA_LIBRARY` にパスを設定する |
+| `cotocoa-probe is not executable; build/install it or pass its explicit path` | `probe` で使うプログラムが見つからない。`pip install -e .` で入れた場合は、[ビルド](INSTALL.md#ソースからビルドする)したか確認する。別の場所にある場合は `PATH` に加えるか、`--probe` で指定する |
+| `cannot load libcotocoa; install cotocoa with pip, build it with CMake or set COTOCOA_LIBRARY` | Pythonからライブラリを読み込めない。メッセージの後半に理由が出る。`libmpi` が見つからないときは、インストールしたときと同じMPIの環境（モジュール）にする。`pip install -e .` で入れた場合は、`build/libcotocoa.so` があるか確認する |
 
 ### 起動直後のエラー
 

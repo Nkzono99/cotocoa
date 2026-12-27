@@ -3,6 +3,9 @@ project(cotocoa VERSION 0.4.0 LANGUAGES C)
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 option(COTOCOA_ENABLE_FORTRAN "Build Fortran bindings and examples" ON)
+if(SKBUILD AND DEFINED ENV{MPICC})
+    set(MPI_C_COMPILER $ENV{MPICC})  # as for mpi4py
+endif()
 find_package(MPI REQUIRED COMPONENTS C)
 find_package(Threads REQUIRED)
 if(COTOCOA_ENABLE_FORTRAN)
@@ -31,6 +34,16 @@ target_include_directories(cotocoa PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_link_libraries(cotocoa PUBLIC MPI::MPI_C)
+add_executable(cotocoa-probe app/cotocoa_probe.c)
+target_include_directories(cotocoa-probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(cotocoa-probe PRIVATE cotocoa)
+
+# pip (pyproject.toml): the library and the probe next to the Python modules, and nothing else.
+if(SKBUILD)
+    set_target_properties(cotocoa cotocoa-probe PROPERTIES INSTALL_RPATH "$ORIGIN" INSTALL_RPATH_USE_LINK_PATH ON)
+    install(TARGETS cotocoa cotocoa-probe LIBRARY DESTINATION cotocoa RUNTIME DESTINATION cotocoa)
+    return()
+endif()
 set_target_properties(cotocoa PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION 3)
 
 if(COTOCOA_ENABLE_FORTRAN)
@@ -48,9 +61,6 @@ install(DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/modules/
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/cotocoa FILES_MATCHING PATTERN "*.mod")
 endif()
 
-add_executable(cotocoa-probe app/cotocoa_probe.c)
-target_include_directories(cotocoa-probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(cotocoa-probe PRIVATE cotocoa)
 add_executable(snapshot_c examples/snapshot/c.c)
 target_link_libraries(snapshot_c PRIVATE cotocoa)
 add_executable(task_c examples/tasks/c.c)

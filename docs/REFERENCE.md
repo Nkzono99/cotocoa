@@ -196,7 +196,7 @@ AssemblerのFrameでは、`shape` が `global_shape` と同じ、`offset` がす
 
 | 環境変数 | 用途 |
 | --- | --- |
-| `COTOCOA_LIBRARY` | Python APIが読み込む `libcotocoa.so` のパス。設定しない場合は、リポジトリの `build/` と標準のライブラリ検索先から探す |
+| `COTOCOA_LIBRARY` | Python APIが読み込む `libcotocoa.so` のパス。設定しない場合は、`pip` が一緒に入れたもの、リポジトリの `build/`、標準のライブラリ検索先の順に探す |
 | `COTOCOA_PLAN` | ライブラリが読む[plan](CONFIGURATION.md#planの書式)のファイルのパス。`cotocoa run` が自動で設定する。[自分で起動する場合](RUNNING.md#cotocoa-runを使わずに起動する)は利用者が設定する |
 | `COTOCOA_RUN_DIR` | 実行状態の記録先。`cotocoa run` が自動で設定する |
 

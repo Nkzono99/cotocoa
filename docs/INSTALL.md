@@ -2,34 +2,49 @@
 
 [ドキュメント目次](README.md) ｜ 次：[チュートリアル](TUTORIAL.md)
 
-CoToCoAは2つの部品でできています。両方を用意すると使える状態になります。
+## Pythonだけで使う
 
-| 部品 | 中身 | 用意する方法 |
-| --- | --- | --- |
-| ネイティブライブラリ | `libcotocoa.so`、Fortranモジュール、確認用プログラム（`cotocoa-probe`） | CMakeでビルドする |
-| Pythonパッケージ | `cotocoa` コマンドと、PythonからCoToCoAを使うためのAPI | `pip` で入れる |
+シミュレーションの出力をPythonで受け取るときなど、自分で書くのがPythonのプログラムだけなら、次の1行で準備が終わります。
 
-FortranやCだけで連携する場合も、設定の確認と起動に `cotocoa` コマンドを使うため、Pythonパッケージを入れてください。
+```sh
+MPICC=mpicc python -m pip install git+https://github.com/Nkzono99/cotocoa.git
+```
+
+`cotocoa` コマンド、Python API、ライブラリ本体（`libcotocoa.so`）、確認用プログラム（`cotocoa-probe`）が入ります。
+ライブラリは、このときに `MPICC` のMPIでビルドされます。CMakeは無ければ自動で用意されます。
+
+- **`MPICC` には、連携する相手のプログラムと同じMPIのコンパイララッパーを書きます。**
+  Intel MPIでは `mpiicc` です。省くと、`PATH` の `mpicc` などから探します。
+- NumPy・mpi4py・PyYAMLも一緒に入ります。mpi4pyも同じMPIを使う必要があります。
+  確かめ方は[下](#mpi4pyのmpiを確かめる)にあります。
+- 別のMPIに替えるときは、`--force-reinstall --no-cache-dir` を付けて入れ直します。
+
+CやFortranのプログラムも自分でビルドする場合は、次の「ソースからビルドする」に進んでください。
 
 ## 必要なもの
 
 | ソフトウェア | 要件 |
 | --- | --- |
 | MPI | MPI 3以降。`mpicc` などC用のコンパイララッパーが必要 |
-| Fortranコンパイラ | Fortranから使う場合に必要。`mpifort` などMPI用のラッパーも用意する |
-| CMake | 3.16以降 |
 | Python | 3.10以降 |
+| CMake | 3.16以降。上の `pip install` では自動で用意される |
+| Fortranコンパイラ | Fortranから使う場合に必要。`mpifort` などMPI用のラッパーも用意する |
 
 ライブラリのビルド、自分のプログラムのビルド、Pythonのmpi4pyには、**すべて同じMPI**を使ってください。
 異なるMPIが混ざると、起動時にエラーになるか、通信が正しく行われません。
 
 動作を確認している環境は、京都大学スーパーコンピュータ（KUDPC）System Aの
 Intelコンパイラ・Intel MPI 2023.2・Python 3.12です。
+上の `pip install` とPythonのサンプルは、gfortran 11・Open MPI 4.1・Python 3.10でも確認しています。
 
 スーパーコンピュータでは、コンパイルもMPIプログラムの実行も、その施設の決まりに従って行ってください。
 KUDPCではログインノードで実行せず、`tssrun` やバッチジョブで計算ノードを使います。
 
-## 手順1：ソースを取得する
+## ソースからビルドする
+
+CやFortranのプログラムから使う場合と、サンプルを動かす場合の手順です。
+
+### 手順1：ソースを取得する
 
 ```sh
 git clone https://github.com/Nkzono99/cotocoa.git
@@ -38,7 +53,7 @@ cd cotocoa
 
 以降のコマンドは、この `cotocoa` ディレクトリで実行します。
 
-## 手順2：ライブラリをビルドする
+### 手順2：ライブラリをビルドする
 
 ```sh
 cmake -S . -B build \
@@ -62,16 +77,19 @@ Intel MPIでは `mpiicc`・`mpiifort` です。
 Fortranを使わない場合は、最初の `cmake` に `-DCOTOCOA_ENABLE_FORTRAN=OFF` を加えます。
 この場合は、[チュートリアル](TUTORIAL.md)のFortranのプログラムは動かせません。[C](GUIDE-C.md)か[Python](GUIDE-PYTHON.md)のガイドの例から始めてください。
 
-## 手順3：Pythonパッケージを入れる
+### 手順3：Pythonパッケージを入れる
+
+FortranやCだけで連携する場合も、設定の確認と起動に `cotocoa` コマンドを使うため、Pythonパッケージを入れてください。
 
 ```sh
 python -m venv .venv
 .venv/bin/python -m pip install -e .
 ```
 
-依存パッケージのNumPy・mpi4py・PyYAMLも一緒に入ります。
+`-e` を付けて入れた `cotocoa` コマンドとPython APIは、手順2でできた `build/` のライブラリを使います。
 
-mpi4pyは、手順2で使ったのと同じMPIを使っている必要があります。
+#### mpi4pyのMPIを確かめる
+
 `pip` が入れたmpi4pyがどのMPIを使っているかは、次のコマンドで確認できます
 （MPIを初期化するので、MPIプログラムを実行してよい場所で実行してください）。
 
@@ -79,7 +97,7 @@ mpi4pyは、手順2で使ったのと同じMPIを使っている必要があり�
 .venv/bin/python -c "from mpi4py import MPI; print(MPI.Get_library_version())"
 ```
 
-表示されたMPIが手順2のものと違う場合は、そのMPIのコンパイララッパーを指定して、mpi4pyをソースから入れ直します。
+表示されたMPIがライブラリのビルドに使ったものと違う場合は、そのMPIのコンパイララッパーを指定して、mpi4pyをソースから入れ直します。
 
 ```sh
 MPICC=mpicc .venv/bin/python -m pip install --force-reinstall --no-cache-dir --no-binary=mpi4py mpi4py
@@ -87,9 +105,7 @@ MPICC=mpicc .venv/bin/python -m pip install --force-reinstall --no-cache-dir --n
 
 施設がmpi4pyの入れ方を指定している場合は、その手順に従ってください。
 
-`pip install` はネイティブライブラリをビルドしません。手順2も必要です。
-
-## 手順4：確認する
+### 手順4：確認する
 
 ```sh
 .venv/bin/cotocoa check examples/snapshot/cotocoa.yaml
@@ -181,27 +197,18 @@ Fortranでは、`-lcotocoa_fortran` を `-lcotocoa` より前に書きます。
 Fortranのモジュールファイル（`.mod`）はコンパイラごとに形式が異なります。
 自分のプログラムは、CoToCoAをビルドしたのと同じコンパイラでビルドしてください。
 
-### リポジトリのbuild/を使えない場合
+### 別の場所のライブラリを使う
 
-`cotocoa` コマンドとPython APIは、ライブラリと `cotocoa-probe` を、リポジトリの `build/` から自動で見つけます。
-リポジトリの `build/` を消した場合や、`pip install -e .` ではなく通常の `pip install .` で入れた場合は、
-インストール先を環境変数で知らせてください。
-
-```sh
-export PATH="$HOME/.local/cotocoa/bin:$PATH"
-export COTOCOA_LIBRARY="$HOME/.local/cotocoa/lib/libcotocoa.so"
-```
-
-| 環境変数 | 何のために必要か |
-| --- | --- |
-| `PATH` | `cotocoa` コマンドが `cotocoa-probe` を見つけるため |
-| `COTOCOA_LIBRARY` | Python APIが `libcotocoa.so` を読み込むため |
-
-インストール先のディレクトリ名が `lib64` の環境では、`COTOCOA_LIBRARY` のパスも `lib64` に合わせてください。
+`cotocoa` コマンドとPython APIは、`pip` が一緒に入れたライブラリと `cotocoa-probe` を使います。
+`pip install -e .` で入れたときは、リポジトリの `build/` のものを使います。
+ほかの場所のものを使うには、環境変数 `COTOCOA_LIBRARY` に `libcotocoa.so` のパスを、
+`cotocoa probe` の `--probe` に `cotocoa-probe` のパスを指定します。
 
 ## CoToCoAを更新したとき
 
-`git pull` などでCoToCoAを更新したら、次の3つをすべてやり直してください。
+`pip` で入れたものは、同じ `pip install` の行に `--force-reinstall --no-deps` を加えて入れ直します。
+
+ソースからビルドしたものは、`git pull` の後に、次の3つをすべてやり直してください。
 
 1. ライブラリのビルド（手順2の `cmake --build build`）
 2. インストール先を使っている場合は、`cmake --install build --prefix ...`
@@ -253,6 +260,16 @@ KUDPCでは、既定で読み込まれているIntelコンパイラとIntel MPI�
 コンパイララッパーは `mpiicc`・`mpiifort` です。
 使うシステム（System Aなど）のモジュールに切り替えた状態で、ビルドとジョブの投入を行います。
 ビルドは計算ノードで行います。キュー名は自分が使えるものに替えてください。
+
+Pythonだけで使う場合：
+
+```sh
+python3.12 -m venv .venv
+MPICC=mpiicc tssrun -p キュー名 -t 0:10:00 --rsc p=1:t=2:c=2 \
+  .venv/bin/python -m pip install git+https://github.com/Nkzono99/cotocoa.git
+```
+
+ソースからビルドする場合：
 
 ```sh
 tssrun -p キュー名 -t 0:10:00 --rsc p=1:t=2:c=2 bash -c '
