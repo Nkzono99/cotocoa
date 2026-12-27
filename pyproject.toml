@@ -1,6 +1,6 @@
 [build-system]
-requires = ["setuptools>=64"]
-build-backend = "setuptools.build_meta"
+requires = ["scikit-build-core>=0.10"]
+build-backend = "scikit_build_core.build"
 
 [project]
 name = "cotocoa"
@@ -14,8 +14,21 @@ readme = "README.md"
 [project.scripts]
 cotocoa = "cotocoa.cli:main"
 
-[tool.setuptools.packages.find]
-where = ["python"]
+# The package carries the C library, built with the MPI of MPICC or of the mpicc in PATH.
+[tool.scikit-build]
+minimum-version = "0.10"
+cmake.version = ">=3.16"
+cmake.build-type = ""
+wheel.packages = ["python/cotocoa"]
+wheel.py-api = "py3"
+
+[tool.scikit-build.cmake.define]
+COTOCOA_ENABLE_FORTRAN = "OFF"
+
+# An editable installation uses the library in build/ of the repository.
+[[tool.scikit-build.overrides]]
+if.state = "editable"
+wheel.cmake = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

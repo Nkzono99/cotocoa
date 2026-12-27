@@ -298,7 +298,7 @@ cotocoa run more.yaml --launcher mpiexec
 | 症状 | 確認すること |
 | --- | --- |
 | `command is not executable` と表示される | `heat` がビルドされているか。`command` の相対パスは、設定ファイルのあるディレクトリから見たもの |
-| `cannot load libcotocoa` と表示される | リポジトリに `build/libcotocoa.so` があるか |
+| `cannot load libcotocoa` と表示される | `pip install -e .` で入れた場合は、リポジトリに `build/libcotocoa.so` があるか |
 | `--launcher slurm requires an existing Slurm allocation` と表示される | Slurmのジョブの中で実行しているか |
 | `run/probe must execute on compute resources` と表示される | KUDPCのログインノードで実行している。ジョブの中で実行する |
 | `the grid has no axis ...` と表示される | `selection` などに書いた軸の名前が、`define` の `axes` と一致しているか |

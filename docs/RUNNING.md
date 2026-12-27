@@ -129,7 +129,7 @@ KUDPCでは `#SBATCH --rsc p=3:t=1:c=1` のように指定します。
 | `--run-dir ディレクトリ` | [実行の記録](#実行状態を調べる)の保存先。まだ存在しないディレクトリを指定する |
 | `--probe パス` | `cotocoa-probe` の場所。自動で見つからない場合に指定する |
 
-`cotocoa-probe` は、環境変数 `PATH` と、リポジトリの `build/` から探します。
+`cotocoa-probe` は、`pip` が一緒に入れたもの、環境変数 `PATH`、リポジトリの `build/` の順に探します。
 
 ## MPI環境を確かめる（probe）
 

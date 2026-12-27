@@ -18,7 +18,8 @@ from .config import ConfigError, commands, load_config
 
 
 def _binary(name, path=None):
-    candidates=[path] if path else [shutil.which(name),Path(__file__).resolve().parents[2]/'build'/name]
+    here=Path(__file__).resolve()
+    candidates=[path] if path else [here.with_name(name),shutil.which(name),here.parents[2]/'build'/name]
     for candidate in candidates:
         if candidate and Path(candidate).is_file() and os.access(candidate,os.X_OK):
             return str(Path(candidate).resolve())

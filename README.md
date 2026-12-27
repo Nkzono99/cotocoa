@@ -94,7 +94,7 @@ cotocoa run cotocoa.yaml --launcher mpiexec
 
 ## はじめる
 
-1. [インストール](docs/INSTALL.md) — ライブラリをビルドし、`cotocoa` コマンドを使えるようにする
+1. [インストール](docs/INSTALL.md) — Pythonで受け取るだけなら `MPICC=mpicc python -m pip install git+https://github.com/Nkzono99/cotocoa.git`。CやFortranから使うときは、ライブラリをビルドする
 2. [チュートリアル](docs/TUTORIAL.md) — 上の例を動かし、設定を変えて別のものを取り出す
 3. [計算中のデータを取り出す](docs/EXPORT.md) — 自分のシミュレーションに付けるための説明
 4. [しくみと用語](docs/CONCEPTS.md) — 受け渡しの流れと、守るべき約束の理由

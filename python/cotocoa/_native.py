@@ -52,8 +52,10 @@ class RowFilter(C.Structure):
 @lru_cache(maxsize=1)
 def library():
     override = os.environ.get("COTOCOA_LIBRARY")
+    here = Path(__file__).resolve()
     candidates = [override] if override else [
-        str(Path(__file__).resolve().parents[2] / "build" / "libcotocoa.so"),
+        str(here.with_name("libcotocoa.so")),  # built by pip
+        str(here.parents[2] / "build" / "libcotocoa.so"),  # built in the repository
         find_library("cotocoa"),
     ]
     failures = []
@@ -64,7 +66,7 @@ def library():
         except OSError as exc:
             failures.append(str(exc))
     else:
-        raise RuntimeError("cannot load libcotocoa; build with CMake or set COTOCOA_LIBRARY: " + "; ".join(failures))
+        raise RuntimeError("cannot load libcotocoa; install cotocoa with pip, build it with CMake or set COTOCOA_LIBRARY: " + "; ".join(failures))
     ptr, err, text = C.c_void_p, C.POINTER(Error), C.c_char_p
     out, view, options, longs = C.POINTER(ptr), C.POINTER(View), C.POINTER(Options), C.POINTER(C.c_int64)
     send = ([ptr, text, view, options, err], C.c_int)
