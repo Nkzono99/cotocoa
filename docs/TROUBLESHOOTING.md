@@ -225,6 +225,21 @@ runtime:
 | `needs a native int32/float32/float64 NumPy array with one to three dimensions` | （Python）渡したものがNumPy配列でない、または型が対応外。`int64` の配列やリストは、`np.asarray(x, dtype=...)` で変換する |
 | `send/submit requires the Context of a sending program and a port` | 受信側のプログラムで送信しようとした |
 
+### 値をやりとりする（input）
+
+[別のプログラムが計算した値を使う](INPUTS.md)ときのメッセージです。
+
+| メッセージ | 原因と対処 |
+| --- | --- |
+| `program ... does not take '...'; it takes ...` | 接続の `to` のポート名が、シミュレーションが `define_input` した名前にない。綴りを確認する |
+| `input ...: call define_input for it first` | `define_input` していない名前で `input` を呼んだ |
+| `define_input ...: needs one to three axes and float64 or float32` | 登録した次元か型が対応外 |
+| `input ...: the values need a float64 array of (...) without gaps` | `input` に渡した配列の形か型が、登録した部分と違う。または、要素が続いていない |
+| `input ...: at step N it asks for step M, whose time needs time_step` | `time` を渡して、別のステップの値も尋ねている（`ahead` か、`every` の倍数でない始まり）。1ステップの長さを `time_step` に渡す |
+| `input ...: step N does not come after step M` | `step` が前の呼び出しより大きくない |
+| `reply ...: an array of (...) is wanted, not of (...)` | モデルが返した配列の形が違う。`shape` と同じ形にする |
+| `copy_to: the message asks for a value and has no data` | （Fortran）値を尋ねるメッセージから、データを取り出そうとした。`message%kind()` を調べて `reply` で答える |
+
 ### 受信側
 
 | メッセージ | 原因と対処 |
@@ -237,11 +252,33 @@ runtime:
 | `receive requires the Context of a receiving program` | 送信側のプログラムで受信しようとした |
 | `copy_to: destination type or rank differs from the message` | （Fortran）`copy_to` に渡した配列の型か次元数が、届いた配列と違う。`selection` で断面にすると次元が1つ減る |
 
+### input
+
+[受け手の値を計算に入れる](INPUTS.md)接続（`kind: input`）のメッセージです。
+
+| メッセージ | 原因と対処 |
+| --- | --- |
+| `program ... does not take '...'; it takes ...` | 接続の `to` のポート名が、値を使う側が `define_input` した名前にない |
+| `define_input ...: it is already defined` | 同じ名前を2回登録した |
+| `define_input ...: a part is not inside the array` | `offset` と `shape` が、登録した全体の形からはみ出している。`offset` は0始まり |
+| `define_input ...: the ranks define different arrays` | 全体の形か型が、プロセスによって違う。違ってよいのは、要る部分（`offset`・`shape`）だけ |
+| `input ...: the values need a float64 array of (...) without gaps` | `input` に渡した配列の型か形が、登録した部分と違う。または、とびとびの部分配列を渡した |
+| `input ...: step N does not come after step M` | 前の呼び出しと同じか、小さいステップで呼んだ |
+| `... asks for a value; reply first` | 値を求めるメッセージに、`reply` で答えずに `complete` を呼んだ |
+| `reply ...: step N was answered before` | 同じメッセージに2回答えた |
+| `reply ...: an array of (...) is wanted, not of (...)`・`the value for ... needs the shape ..., not ...` | 答えた配列の形が、求められている形と違う。`message.shape` に合わせる |
+| `the value for ... is not finite`・`must be numbers, not ...` | （Python）答えに `NaN` や無限大がある、または `return` を忘れて `None` になっている |
+| `warning: connection ...: program ... has never asked for '...'` | 登録はしたが、`input` を一度も呼ばずに終わった |
+
 ### App
 
 | メッセージ | 原因と対処 |
 | --- | --- |
 | `nothing is connected to ...` | `app.each` や `app.on` に書いたポート名が、設定の `to` にない |
+| `... is an input, whose value comes from a function or method marked with provide` | 値を求める接続のポートを、`each` か `on` で受け取ろうとした。`provide` にする |
+| `... is no input: use each or on for what the simulation sends` | データが届くポートに `provide` を付けた。`each` か `on` にするか、接続に `kind: input` を書く |
+| `several functions or methods provide ...` | 1つの値を、2つ以上の関数やメソッドが答えようとしている |
+| `... provides a value, but is not registered` | `provide` を付けたメソッドのクラスを、`app.register` で登録していない |
 | `no function or method takes ...` | 設定で届くことになっているポートを、どの関数もメソッドも受け取らない。受け取るものを登録するか、接続を消す |
 | `... waits for ..., which is not registered with each` | `app.on(関数)` の関数に `@app.each(...)` が付いていない |
 | `... on needs parentheses with what the method takes` | `@app.on` の後ろに `("ポート名")` がない |

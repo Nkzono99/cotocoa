@@ -13,7 +13,7 @@ enum { COTOCOA_OK = 0, COTOCOA_END = 1,
        COTOCOA_INVALID = -1, COTOCOA_STATE = -2, COTOCOA_MEMORY = -3 };
 enum { COTOCOA_FLOAT64 = 1, COTOCOA_FLOAT32 = 2, COTOCOA_INT32 = 3,
        COTOCOA_ORDER_C = 0, COTOCOA_ORDER_F = 1 };
-enum { COTOCOA_STREAM = 0, COTOCOA_TASK = 1 };
+enum { COTOCOA_STREAM = 0, COTOCOA_TASK = 1, COTOCOA_INPUT = 2 };
 enum { COTOCOA_ALL = 0, COTOCOA_LATEST = 1 };
 /* What a message holds: an array one rank sent, or a frame that every rank of the
  * producer published together, extracted from a grid or from a table of rows. */
@@ -192,6 +192,40 @@ int cotocoa_rows_scan(cotocoa_context *ctx, const char *port, int lane,
 int cotocoa_publish_rows(cotocoa_context *ctx, const char *port,
                          const cotocoa_send_options *options, cotocoa_error *error);
 
+/* Inputs: values that another program computes for this one, such as an external field.
+ * The simulation names what it can take (define_input) and asks for it in every step
+ * (input). The configuration decides whether a program gives the value, how often, and
+ * how many steps in advance it is asked; an input that nothing gives costs nothing.
+ * Every rank of the program calls these in the same order.
+ *
+ * grid is the array that the program wants, float64 or float32. offset and count are
+ * the part that this rank needs: parts may overlap, and count is 0 if it needs none.
+ * Of a small array such as a uniform field, every rank wants all.
+ * input writes the value that holds at options->step to where `values` points, an array of
+ * the type and shape of this rank's part, without gaps, first axis first. *given is 0, and
+ * values stay as they are, if nothing gives this input or if the value has not changed
+ * since the last call. The value for step s is asked for at step s-ahead, after everything
+ * published before that call: what the other program does with those frames comes first.
+ * time_step is the time between two steps. It is needed with has_time if ahead or every
+ * of the connection make this call ask for another step than the present one. */
+int cotocoa_define_input(cotocoa_context *ctx, const char *port,
+                         const cotocoa_grid *grid, cotocoa_error *error);
+int cotocoa_input(cotocoa_context *ctx, const char *port,
+                  const cotocoa_send_options *options, double time_step,
+                  const cotocoa_array_view *values, int *given, cotocoa_error *error);
+
+/* The program that gives the value receives a message of the kind COTOCOA_INPUT, whose
+ * shape and dtype are those of the array that is wanted, without data. reply gives the
+ * value, and comes before complete; if all ranks of a group receive, that of rank 0 counts.
+ * After receive_alone, any process of the program may give it with answer, also later: the
+ * question is plain memory of `bytes` bytes, which can be sent there. */
+int cotocoa_reply(cotocoa_message *message, const cotocoa_array_view *values,
+                  cotocoa_error *error);
+typedef struct cotocoa_question cotocoa_question;
+const cotocoa_question *cotocoa_message_question(const cotocoa_message *message, size_t *bytes);
+int cotocoa_answer(cotocoa_context *ctx, const cotocoa_question *question,
+                   const cotocoa_array_view *values, cotocoa_error *error);
+
 /* receive and complete are collective within the consumer group. Successful
  * receive transfers ownership of a local snapshot to the caller. Complete
  * acknowledges processing; release frees the local message, after complete. */
@@ -199,7 +233,7 @@ int cotocoa_receive(cotocoa_context *ctx, const char *name,
                     cotocoa_message **out, cotocoa_error *error);
 /* The port of the index-th connection to this program, or NULL after the last one.
  * It gets nothing but the steps start, start+every, ... up to stop. The outputs may be NULL. */
-const char *cotocoa_incoming(const cotocoa_context *ctx, int index, int *buffer_slots,
+const char *cotocoa_incoming(const cotocoa_context *ctx, int index, int *kind, int *buffer_slots,
                              int64_t *start, int64_t *stop, int64_t *every);
 /* Every rank calls this before the first receive if only rank 0 is to receive and
  * complete. The others get nothing, and only close. What one program publishes then

@@ -6,7 +6,7 @@ module cotocoa
   public :: ctca_column, ctca_row_filter, ctca_column_of
   public :: ctca_launch_rank, ctca_launch_size, ctca_launch
   integer, parameter, public :: COTOCOA_FLOAT64=1, COTOCOA_FLOAT32=2, COTOCOA_INT32=3
-  integer, parameter, public :: COTOCOA_STREAM=0, COTOCOA_TASK=1
+  integer, parameter, public :: COTOCOA_STREAM=0, COTOCOA_TASK=1, COTOCOA_INPUT=2
   integer, parameter, public :: COTOCOA_ALL=0, COTOCOA_LATEST=1
   integer, parameter, public :: COTOCOA_ARRAY=0, COTOCOA_GRID=1, COTOCOA_ROWS=2
 
@@ -132,6 +132,11 @@ module cotocoa
     procedure :: rows_begin => context_rows_begin
     procedure :: rows_scan => context_rows_scan
     procedure :: publish_rows => context_publish_rows
+    procedure :: define_input => context_define_input
+    procedure, private :: input_real64_1, input_real64_2, input_real64_3
+    procedure, private :: input_real32_1, input_real32_2, input_real32_3
+    generic :: input => input_real64_1, input_real64_2, input_real64_3, &
+                       input_real32_1, input_real32_2, input_real32_3
     procedure :: receive => context_receive
     procedure :: next_task => context_next_task
     procedure :: flush => context_flush
@@ -148,6 +153,10 @@ module cotocoa
     generic :: copy_to => copy_real64_1, copy_real64_2, copy_real64_3, &
                          copy_real32_1, copy_real32_2, copy_real32_3, &
                          copy_int32_1, copy_int32_2, copy_int32_3
+    procedure, private :: reply_real64_1, reply_real64_2, reply_real64_3
+    procedure, private :: reply_real32_1, reply_real32_2, reply_real32_3
+    generic :: reply => reply_real64_1, reply_real64_2, reply_real64_3, &
+                       reply_real32_1, reply_real32_2, reply_real32_3
     procedure :: complete => message_complete
     procedure :: release => message_release
     procedure :: step => message_step
@@ -328,6 +337,32 @@ module cotocoa
       character(c_char), intent(in) :: name(*), time_unit(*)
       integer(c_int), value :: columns, id_column
       type(c_ptr), intent(in) :: names(*)
+      type(c_error), intent(out) :: error
+      integer(c_int) :: rc
+    end function
+    function c_define_input(ctx, name, grid, error) bind(c, name='cotocoa_define_input') result(rc)
+      import
+      type(c_ptr), value :: ctx
+      character(c_char), intent(in) :: name(*)
+      type(c_grid), intent(in) :: grid
+      type(c_error), intent(out) :: error
+      integer(c_int) :: rc
+    end function
+    function c_input(ctx, name, options, time_step, values, given, error) bind(c, name='cotocoa_input') result(rc)
+      import
+      type(c_ptr), value :: ctx
+      character(c_char), intent(in) :: name(*)
+      type(c_options), intent(in) :: options
+      real(c_double), value :: time_step
+      type(c_view), intent(in) :: values
+      integer(c_int), intent(out) :: given
+      type(c_error), intent(out) :: error
+      integer(c_int) :: rc
+    end function
+    function c_reply(message, values, error) bind(c, name='cotocoa_reply') result(rc)
+      import
+      type(c_ptr), value :: message
+      type(c_view), intent(in) :: values
       type(c_error), intent(out) :: error
       integer(c_int) :: rc
     end function
@@ -641,12 +676,43 @@ contains
     type(ctca_status), optional, intent(out) :: status
     type(c_error) :: error
     type(c_grid) :: grid
-    integer :: d, n
     integer(c_int) :: rc
+    call describe_grid(grid, global_shape, offset, shape, dtype, axes, units, time_unit, error)
+    rc = error%code
+    if (rc == 0) rc = c_define_grid(self%handle, trim(name)//c_null_char, grid, error)
+    call report(rc, error, self%handle, status)
+  end subroutine
+
+  !> Take an array that another program may give. offset and shape: the points this rank needs (offset from 0), which
+  !> may be the same as those of others. dtype: COTOCOA_FLOAT64 or COTOCOA_FLOAT32.
+  !> Collective in the program, before the first input.
+  subroutine context_define_input(self, name, global_shape, offset, shape, dtype, axes, units, time_unit, status)
+    class(ctca_context), intent(inout) :: self
+    character(len=*), intent(in) :: name
+    integer(c_int64_t), intent(in) :: global_shape(:), offset(:), shape(:)
+    integer, optional, intent(in) :: dtype
+    character(len=*), optional, intent(in) :: axes(:), units, time_unit
+    type(ctca_status), optional, intent(out) :: status
+    type(c_error) :: error
+    type(c_grid) :: grid
+    integer(c_int) :: rc
+    call describe_grid(grid, global_shape, offset, shape, dtype, axes, units, time_unit, error)
+    rc = error%code
+    if (rc == 0) rc = c_define_input(self%handle, trim(name)//c_null_char, grid, error)
+    call report(rc, error, self%handle, status)
+  end subroutine
+
+  subroutine describe_grid(grid, global_shape, offset, shape, dtype, axes, units, time_unit, error)
+    type(c_grid), intent(out) :: grid
+    integer(c_int64_t), intent(in) :: global_shape(:), offset(:), shape(:)
+    integer, optional, intent(in) :: dtype
+    character(len=*), optional, intent(in) :: axes(:), units, time_unit
+    type(c_error), intent(out) :: error
+    integer :: d, n
+    error%code = 0
     n = size(global_shape)
     if (n < 1 .or. n > 3 .or. size(offset) /= n .or. size(shape) /= n) then
       call local_error(error, 'define: needs one to three axes for global_shape, offset and shape')
-      call report(error%code, error, self%handle, status)
       return
     end if
     grid%dtype = COTOCOA_FLOAT64
@@ -668,7 +734,24 @@ contains
     end if
     if (present(units)) call put_label(grid%units, units)
     if (present(time_unit)) call put_label(grid%time_unit, time_unit)
-    rc = c_define_grid(self%handle, trim(name)//c_null_char, grid, error)
+  end subroutine
+
+  subroutine take_input(self, name, values, given, step, time, time_step, status)
+    class(ctca_context), intent(inout) :: self
+    character(len=*), intent(in) :: name
+    type(c_view), intent(in) :: values
+    logical, intent(out) :: given
+    integer(c_int64_t), intent(in) :: step
+    real(c_double), optional, intent(in) :: time, time_step
+    type(ctca_status), optional, intent(out) :: status
+    type(c_error) :: error
+    real(c_double) :: between
+    integer(c_int) :: rc, flag
+    between = 0
+    if (present(time_step)) between = time_step
+    flag = 0
+    rc = c_input(self%handle, trim(name)//c_null_char, options_of(step, time), between, values, flag, error)
+    given = flag /= 0
     call report(rc, error, self%handle, status)
   end subroutine
 

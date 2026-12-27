@@ -1215,9 +1215,14 @@ int ctco_next_frame(cotocoa_context *ctx,ctco_arrival *frame,int *news)
     int64_t pass=++ctx->pass;
     for(int i=0;i<ctx->arrival_count;++i) {
         ctco_arrival *a=&ctx->arrivals[i]; ctco_route *r=&ctx->routes[a->notice.connection];
-        int64_t *program=&ctx->passed[ctx->plan.connections[a->notice.connection].producer];
-        /* One connection after the other, and for rank 0 alone everything from one program in its order. */
-        int held=ctx->alone && *program==pass; *program=pass;
+        int from=ctx->plan.connections[a->notice.connection].producer,behind=ctx->passed[from]==pass; ctx->passed[from]=pass;
+        /* One connection after the other. For rank 0 alone, and after a question that waits, everything from one
+         * program comes in its order. */
+        int held=behind && (ctx->alone || ctx->asked[from]==pass);
+        if(ctx->plan.connections[a->notice.connection].kind==CTCO_INPUT) {      /* asked after what came before it */
+            if(behind) { ctx->asked[from]=pass; continue; }
+            a->here=1;
+        }
         if(!a->here) {
             if(r->passed==pass) continue;
             if(definition_arrived(ctx,a->notice.connection))

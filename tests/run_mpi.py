@@ -21,6 +21,8 @@ from cotocoa.cli import _launch_command
 from cotocoa.config import commands, load_config
 import export_cases
 import export_logic
+import input_order
+from inputs import CONNECTIONS
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = Path(os.environ.get('COTOCOA_BUILD', ROOT/'build')).resolve()
@@ -222,6 +224,33 @@ def app():
                 connections, {'APP_MISTAKE': mistake}, failure=reason)
 
 
+def out_of_step(case, models):
+    ranks = {'sim': 3, 'model': models, **({'worker': 1} if case == 'tasks' else {})}
+    return {name: (program('input_order', 'python', case, name), n) for name, n in ranks.items()}
+
+
+def inputs():
+    """Values from a model, in every language, for one that is slower than the simulation, and with any number of its processes."""
+    def job(source, target, models, role='model'):
+        return {'sim': (program('inputs', source, 'sim'), 3), 'model': (program('inputs', target, role), models)}
+    for i, (source, target) in enumerate(itertools.product(LANGUAGES, repeat=2)):
+        couple(f'inputs-{source}-{target}', job(source, target, 1+i % 2), CONNECTIONS)
+    for models, environment in ((1, {}), (2, {}), (3, {}), (5, {}), (5, {'COTOCOA_TEST_NO_SHARED_MEMORY': '1'})):
+        couple(f'inputs-app-{models}{"".join(environment)}', job('python', 'python', models, 'app'), CONNECTIONS, environment)
+    for mistake, reason in (('shape', 'the value for early at step 12 needs the shape (4,), not (3,)'), ('none', 'must be numbers, not None'), ('nan', 'is not finite')):
+        couple(f'inputs-wrong-{mistake}', job('python', 'python', 1), CONNECTIONS, {'INPUTS_MISTAKE': mistake}, failure=reason)
+        couple(f'inputs-app-wrong-{mistake}', job('python', 'python', 3, 'app'), CONNECTIONS, {'INPUTS_MISTAKE': mistake}, failure=reason)
+    for mistake, reason in (('silent', 'now asks for a value; reply first'), ('twice', 'reply now: step 7 was answered before')):
+        couple(f'inputs-wrong-{mistake}', job('python', 'python', 1), CONNECTIONS, {'INPUTS_MISTAKE': mistake}, failure=reason)
+    couple('inputs-wrong-port', job('python', 'python', 1), [*CONNECTIONS, {'from': 'model.x', 'to': 'sim.x', 'kind': 'input'}],
+           failure="program sim does not take 'x'; it takes now, early, slow, unused, wave")
+    for case, models in (('lag', 1), ('lag', 2), ('lag-ahead', 1), ('order', 1), ('order', 2), ('tasks', 1)):
+        couple(f'inputs-out-of-step-{case}-{models}', out_of_step(case, models), input_order.CASES[case])
+    for mistake, reason in (('late', 'at step 1 it asks for step 0, whose time needs time_step'), ('undefined', 'input w: call define_input for it first')):
+        connection = {**input_order.INPUT, 'every': 1+2*(mistake == 'late'), 'ahead': 2}
+        couple(f'inputs-wrong-{mistake}', out_of_step(mistake, 1), [connection], failure=reason)
+
+
 def launch():
     """The ways to start a job, and what is reported when a start or a run goes wrong."""
     simple = pair('shapes', 'python', 'python')
@@ -299,6 +328,14 @@ print('PASS', flush=True)
 """
     couple('example-export', {'simulation': ([str(BUILD/'heat')], 2), 'viewer': ([sys.executable, '-c', viewer], 1)},
            settings['connections'])
+    # examples/input: the model decides from what it has seen, so the steps must not depend on the timing.
+    settings, seen = yaml.safe_load((ROOT/'examples/input/cotocoa.yaml').read_text()), set()
+    thermostat = (ROOT/'examples/input/thermostat.py').read_text()+"print('PASS', flush=True)\n"
+    for ranks in (1, 3):
+        text, _ = couple(f'example-input-{ranks}', {'rod': ([str(BUILD/'rod')], 2),
+                         'thermostat': ([sys.executable, '-c', thermostat], ranks)}, settings['connections'])
+        seen.add(tuple(line for line in text.splitlines() if line.startswith('step ')))
+    assert len(seen) == 1 and len(seen.pop()) > 4, seen
     for source, target in (('c', 'fortran'), ('fortran', 'python'), ('python', 'c')):
         for name, groups in (('snapshot', 2), ('task', 1)):
             command = {'c': [str(BUILD/f'{name}_c')], 'fortran': [str(BUILD/f'{name}_fortran')],
@@ -331,7 +368,7 @@ def typed_task():
     typed([2])
 
 
-GROUPS = (coupling, typed_send, typed_borrow, typed_task, multiplex, latest, borrow, export, app, launch, examples, legacy)
+GROUPS = (coupling, typed_send, typed_borrow, typed_task, multiplex, latest, borrow, export, app, inputs, launch, examples, legacy)
 
 
 def main():

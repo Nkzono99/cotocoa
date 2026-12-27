@@ -201,6 +201,8 @@ static int connection_line(ctco_plan *p,ctco_connection *c,char **w,int n,const 
     if(!strcmp(key,"from")) return n==3 && (c->producer=find_program(p,w[1]))>=0 && copy_name(c->source_port,w[2]);
     if(!strcmp(key,"to")) return n==3 && (c->consumer=find_program(p,w[1]))>=0 && copy_name(c->target_port,w[2]);
     if(!strcmp(key,"task")) { c->kind=CTCO_TASK; return n==1; }
+    if(!strcmp(key,"input")) { c->kind=CTCO_INPUT; return n==1; }
+    if(!strcmp(key,"ahead")) return n==2 && integer(w[1],0,COTOCOA_MAX_AHEAD,&c->ahead);
     if(!strcmp(key,"latest")) { c->delivery=CTCO_LATEST; return n==1; }
     if(!strcmp(key,"slots")) return n==2 && count(w[1],4094,&c->slots);
     if(!strcmp(key,"axes")) {
@@ -212,8 +214,9 @@ static int connection_line(ctco_plan *p,ctco_connection *c,char **w,int n,const 
         if(n<2 || strlen(rest)>63) return 0;
         strcpy(key[0]=='u' ? c->units : c->time_unit,rest); return 1;
     }
-    x->given=1;
+    x->given|=1;
     if(!strcmp(key,"every")) return n==2 && integer(w[1],1,INT64_MAX,&x->every);
+    x->given|=2;
     if(!strcmp(key,"start")) return n==2 && integer(w[1],INT64_MIN,INT64_MAX,&x->start);
     if(!strcmp(key,"stop")) return n==2 && integer(w[1],INT64_MIN,INT64_MAX,&x->stop);
     if(!strcmp(key,"sample")) return n==2 && integer(w[1],1,INT64_MAX,&x->sample);
@@ -254,6 +257,15 @@ static const char *validate(ctco_plan *p)
     for(int i=0;i<p->connection_count;++i) {
         ctco_connection *c=&p->connections[i]; ctco_extract *x=&c->extract;
         if(!c->source_port[0] || !c->target_port[0]) return "a connection needs `from` and `to`";
+        if(c->ahead && c->kind!=CTCO_INPUT) return "ahead is for an input";
+        if(c->kind==CTCO_INPUT) {
+            if(c->delivery!=CTCO_ALL || (x->given&2)) return "an input takes no option but every and ahead";
+            /* The program that uses the value asks for it, so that a program still either sends or receives. */
+            int asks=c->consumer; char port[64];
+            c->consumer=c->producer; c->producer=asks;
+            memcpy(port,c->target_port,64); memcpy(c->target_port,c->source_port,64); memcpy(c->source_port,port,64);
+            c->slots=(int)(c->ahead/x->every)+2;
+        }
         produces[c->producer]=consumes[c->consumer]=1;
         if(c->kind==CTCO_TASK && (c->delivery!=CTCO_ALL || x->given)) return "a task connection delivers every array as it was submitted";
         if(c->delivery==CTCO_LATEST && c->slots<2) return "latest needs at least two slots";
@@ -263,6 +275,8 @@ static const char *validate(ctco_plan *p)
         for(int j=0;j<i;++j) {
             ctco_connection *b=&p->connections[j];
             if(!strcmp(c->name,b->name)) return "two connections have the same name";
+            if(c->producer==b->producer && !strcmp(c->source_port,b->source_port) && c->kind==CTCO_INPUT && b->kind==CTCO_INPUT)
+                return "an input has one source";
             if(c->producer==b->producer && !strcmp(c->source_port,b->source_port) &&
                (c->kind==CTCO_TASK || b->kind==CTCO_TASK)) return "a task port has one destination";
         }

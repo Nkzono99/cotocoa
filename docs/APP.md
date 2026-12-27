@@ -113,6 +113,26 @@ def strength(ex, ez):
 そろえられるのは、1つのプログラムが `publish` で渡すポートどうしです。1ステップに2件以上届くポート
 （`send` で各プロセスから届く配列など）と、別々のプログラムから届くポートは、そろえて受け取れません。
 
+### 値を返す
+
+シミュレーションが[受け手に求める値](INPUTS.md)は、`provide` を付けた関数かメソッドの戻り値で答えます。
+同じクラスの `on` のメソッドが見たデータをもとに、値を決められます。
+
+```python
+@app.register
+class Control:
+    def __init__(self):
+        self.peak = 0.0
+
+    @app.on("peak")
+    def see(self, frame):
+        self.peak = frame.array[0]
+
+    @app.provide("e0")
+    def field(self, now):                 # now.step・now.time・now.shape を見て答える
+        return [-0.1*self.peak, 0.0, 0.0]
+```
+
 ### メソッドが呼ばれる順
 
 1つのクラスに `app.on` を付けたメソッドがいくつあっても、**呼ばれる順は `ranks` によらず同じ**です。
@@ -126,7 +146,7 @@ def strength(ex, ez):
 
 ただし、次の順は、実行するたびに変わることがあります。
 
-- `trigger` を付けた接続と、ほかの接続の間
+- `trigger` を付けた接続と、ほかの接続の間（`provide` のメソッドは、それより前に渡されたものがすべて届いた後に呼ばれます）
 - 別々のプログラムから届くものの間
 - `send` で渡すものと、ほかのものの間（1つのプロセスが `send` で渡すものどうしは、渡した順に届きます）
 
@@ -187,10 +207,11 @@ Taskの受け取り（`ctx.tasks`）には使えません。CやFortranの受け
 
 | 書き方 | 用途 |
 | --- | --- |
-| `App(name, *, config=None, frame=None, queue=2)` | `name` は設定ファイルの `programs` に書いた自分の名前。`config` は [Context](GUIDE-PYTHON.md#context) と同じ。`frame` は、メッセージを、関数やメソッドに渡すものへ変換する関数 |
+| `App(name, *, config=None, frame=None, queue=2)` | `name` は設定ファイルの `programs` に書いた自分の名前。`config` は [Context](GUIDE-PYTHON.md#context) と同じ。`frame` は、メッセージを、関数やメソッドに渡すものへ変換する関数。[`provide`](INPUTS.md) に渡す `kind` が `input` のもの（`array` は `None`）も、これを通る |
 | `@app.each("a", …)` | 関数を登録する |
 | `@app.register`・`app.register(cls, …)` | クラスを登録する。2つ目以降の引数は `__init__` に渡る |
 | `@app.on("a", …)`・`@app.on(関数)` | クラスのメソッドが何を受け取るかを書く。1つのメソッドに重ねて書ける |
+| `@app.provide("e0")` | 関数を登録する、またはクラスのメソッドに付ける。戻り値が、シミュレーションの求める値になる |
 | `app.run()` | 届くものがなくなるまで処理し、`finish` の戻り値のリストを返す |
 
-`cotocoa.on` は `app.on` と同じものです。`App` を作る前に、別のファイルでクラスを定義するときに使います。
+`cotocoa.on`・`cotocoa.provide` は、`app.on`・`app.provide` と同じ印をクラスのメソッドに付けます。`App` を作る前に、別のファイルでクラスを定義するときに使います。

@@ -420,9 +420,12 @@ cotocoa_message_release(message);
 | `cotocoa_send` | 各プロセスの配列を送る |
 | `cotocoa_borrow` | [コピーせずに送る](BORROW.md) |
 | `cotocoa_flush` | 渡したものがすべて完了するまで待つ |
+| `cotocoa_define_input`・`cotocoa_input` | [受け手からもらう値](INPUTS.md)を登録する・受け取る |
+| `cotocoa_reply` | 種類が `COTOCOA_INPUT` のメッセージに、[求められた値](INPUTS.md)を答える |
+| `cotocoa_message_question`・`cotocoa_answer` | `cotocoa_receive_alone` の後に、ほかのプロセスから答える |
 | `cotocoa_receive` | メッセージを受け取る |
 | `cotocoa_receive_alone` | 最初の `cotocoa_receive` より前に全プロセスが呼ぶ。プロセス0だけが受け取り、ほかのプロセスには何も届かない |
-| `cotocoa_incoming` | このプログラムへの接続のポート名と、`buffer_slots`、届くステップを、0番から順に得る。最後の次は `NULL` |
+| `cotocoa_incoming` | このプログラムへの接続のポート名と、`kind`（`COTOCOA_STREAM` など）、`buffer_slots`、届くステップを、0番から順に得る。最後の次は `NULL` |
 | `cotocoa_message_view`・`cotocoa_message_metadata` | 受信した配列と付随情報を得る |
 | `cotocoa_message_positions` | 届いた配列が、格子のどの点の値か |
 | `cotocoa_message_column`・`cotocoa_message_ids` | 行の表の列の名前・識別列の値 |

@@ -9,6 +9,12 @@ def frame(port, step, source='sim'):
     return SimpleNamespace(port=port, step=step, source=source)
 
 
+def context_of(bcast=lambda x: x, **ports):
+    """A Context whose program gets these ports."""
+    return SimpleNamespace(ports=lambda: list(ports), comm=SimpleNamespace(bcast=bcast),
+                           _incoming=lambda: [(port, kind, 2, range(0, 2**63)) for port, kind in ports.items()])
+
+
 def test_mistakes_in_the_registration():
     app = cotocoa.App('viewer')
     with pytest.raises(TypeError, match='names of ports'):
@@ -79,7 +85,7 @@ def test_the_other_port_may_never_come():
 
 def test_a_trigger_may_be_known_much_later():
     """As many steps later as there are slots, and a step that the other port does not get waits for nothing."""
-    join = _Join(('a', 'b'), [('a', 64, range(0, 2**63)), ('b', 2, range(5, 2**63, 10)), ('c', 1000, range(1))])
+    join = _Join(('a', 'b'), [('a', 'stream', 64, range(0, 2**63)), ('b', 'stream', 2, range(5, 2**63, 10)), ('c', 'stream', 1000, range(1))])
     for s in range(660):
         assert not join.add(frame('a', s))
     assert len(join.steps) == 66 and join.add(frame('b', 5)) and len(join.steps) == 65
@@ -99,8 +105,8 @@ def test_arguments_that_trade_places(mine, theirs, wrong):
             app.register(type('C', (), {'add': app.on('p')(lambda self, frame: None)}), a)
         return app
     sent = []
-    registered(theirs)._check(SimpleNamespace(ports=lambda: ['p'], comm=SimpleNamespace(bcast=lambda x: sent.append(x) or x)))
-    context = SimpleNamespace(ports=lambda: ['p'], comm=SimpleNamespace(bcast=lambda x: sent[0]))
+    registered(theirs)._check(context_of(lambda x: sent.append(x) or x, p='stream'))
+    context = context_of(lambda x: sent[0], p='stream')
     if wrong:
         with pytest.raises(RuntimeError, match='in the same order'):
             registered(mine)._check(context)
@@ -115,3 +121,46 @@ def test_frames_that_cannot_be_joined(second, reason):
     join.add(frame('a', 3))
     with pytest.raises(RuntimeError, match=reason):
         join.add(second)
+
+
+class Feedback:
+    """A model that sees what the simulation sends."""
+    @cotocoa.on('phi')
+    def see(self, frame): pass
+
+    @cotocoa.provide('e0')
+    def field(self, now): return [0, 0, 0]
+
+
+def test_who_provides_an_input():
+    app = cotocoa.App('model')
+    app.register(Feedback)
+
+    @app.provide('b0')
+    def b0(now): return [0, 0, 1]
+    app._take_providers()
+    assert app._methods(Feedback) == [('see', ('phi',)), ('field', ('e0',))] and app._functions == {b0: ('b0',)}
+    app._check(context_of(phi='stream', e0='input', b0='input'))
+    for ports, reason in (({'phi': 'input', 'e0': 'input', 'b0': 'input'}, 'phi is an input, whose value comes from'),
+                          ({'phi': 'stream', 'e0': 'stream', 'b0': 'input'}, 'e0 is no input: use each or on'),
+                          ({'phi': 'stream', 'e0': 'input'}, 'nothing is connected to b0'),
+                          ({'phi': 'stream', 'e0': 'input', 'b0': 'input', 'top': 'input'}, 'no function or method takes top')):
+        with pytest.raises(RuntimeError, match=reason):
+            app._check(context_of(**ports))
+    app.provide('e0')(lambda now: [1, 0, 0])
+    app._take_providers()
+    with pytest.raises(RuntimeError, match='several functions or methods provide e0'):
+        app._check(context_of(phi='stream', e0='input', b0='input'))
+
+
+def test_mistakes_with_provide():
+    app = cotocoa.App('model')
+    with pytest.raises(TypeError, match='needs the name of an input'):
+        app.provide(lambda now: 0)
+    with pytest.raises(ValueError, match='twice'):
+        app.provide('b0')(app.provide('e0')(lambda now: 0))
+        app._take_providers()
+    app = cotocoa.App('model')
+    app.provide('e0')(Feedback.field)
+    with pytest.raises(RuntimeError, match='Feedback provides a value, but is not registered'):
+        app._take_providers()
