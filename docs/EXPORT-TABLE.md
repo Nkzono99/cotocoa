@@ -86,6 +86,10 @@ sample = 100
 `id` は要素の番号で、識別列にします。
 行の表には `reduce` も `trigger` も使えません。要素の番号を軸にした1次元の格子としても登録しておくと、合計や最大値を取り出せます。
 
+形の変わらないデータでは、頂点を1回だけ送り、毎ステップは値だけを送る設定も使われます。
+形を持つ行の表を、値の格子より先に `publish` してください。
+受け手が `ctx.receive()` を使うと、接続が違うものは送った順に届くとは限りません。送った順に受け取るには、[`App`](GUIDE-PYTHON.md)で書きます。
+
 ## シミュレーションに書くこと
 
 順序は次のとおりです。`[export]` が無い計算では、どれも呼びません。
@@ -107,10 +111,7 @@ const char *provides =
 cotocoa_export *table;
 
 if (cotocoa_export_read("simulation", json, provides, &table, &error) ||
-    cotocoa_export_launch(table, &error)) {
-    if (cotocoa_launch_rank() <= 0) fprintf(stderr, "%s\n", error.message);
-    exit(1);
-}
+    cotocoa_export_launch(table, &error)) cotocoa_export_stop(&error);
 MPI_Init(&argc, &argv);
 if (cotocoa_open("simulation", cotocoa_export_plan(table), &ctx, &error)) cotocoa_abort(ctx, &error);
 cotocoa_export_release(table);
@@ -123,6 +124,11 @@ cotocoa_export_release(table);
 | `cotocoa_export_plan(table)` | `cotocoa_open` に渡すテキスト。`release` まで使える |
 | `cotocoa_export_ranks(table)` | 起動する受け手が使うプロセス数の合計 |
 | `cotocoa_export_release(table)` | 手放す |
+| `cotocoa_export_stop(&error)` | 上の2つのエラーを表示して、プログラムを終える |
+
+`read` と `launch` のエラーは、全プロセスに同じものが返ります。
+先に終わったプロセスを見て、起動コマンドがジョブ全体を止めることがあるので、表示するプロセスを選ぶだけでは、メッセージが失われます。
+`cotocoa_export_stop` は、rank 0が表示し終えるのを、ほかのプロセスが待ちます。
 
 `provides` は、送れる量の一覧です。渡すと、量・軸・列の名前の間違いが、MPIを始める前に分かります。
 `NULL` にすると、`define` のときに調べます。
@@ -145,7 +151,7 @@ type(ctca_export) :: table
 type(ctca_status) :: status
 
 call ctca_read_export(document, 'simulation', provides, table, status)   ! document は toml_table
-if (status%code /= 0) error stop trim(status%message)
+if (status%code /= 0) call ctca_export_stop(status)
 if (table%given()) then
   call ctca_export_launch(table)
   call MPI_Init(ierr)

@@ -433,7 +433,7 @@ cotocoa_message_release(message);
 | `cotocoa_ticket_test`・`cotocoa_ticket_wait` | 完了したか調べる・完了を待つ |
 | `cotocoa_ticket_retain`・`cotocoa_ticket_release` | 控えの持ち主を1つ増やす・控えを手放す |
 | `cotocoa_assembler_create`・`cotocoa_assembler_push`・`cotocoa_assembler_finish`・`cotocoa_assembler_release` | [分割された配列をまとめる](ASSEMBLY.md) |
-| `cotocoa_export_read`・`cotocoa_export_launch`・`cotocoa_export_plan`・`cotocoa_export_ranks`・`cotocoa_export_release` | [入力ファイルの `[export]`](EXPORT-TABLE.md)を読み、受け手を起動する |
+| `cotocoa_export_read`・`cotocoa_export_launch`・`cotocoa_export_plan`・`cotocoa_export_ranks`・`cotocoa_export_release`・`cotocoa_export_stop` | [入力ファイルの `[export]`](EXPORT-TABLE.md)を読み、受け手を起動する |
 | `cotocoa_launch_rank`・`cotocoa_launch_size`・`cotocoa_launch` | [相手のプログラムを自分で起動する](RUNNING.md#1つの実行ファイルから起動する) |
 
 宣言は[cotocoa.h](../include/cotocoa.h)にあります。

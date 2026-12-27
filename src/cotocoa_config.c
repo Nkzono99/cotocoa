@@ -178,11 +178,15 @@ static int line(plan *p,const value *table,const char *key,const char *keyword)
     add(p,"%s",keyword); if(!words(p,v,key)) return 0;
     add(p,"\n"); return 1;
 }
-/* A text as one line, such as a condition or a label. */
+/* A text as one line, such as a condition or a label; an indented condition of several lines has to fit into one. */
 static void phrase(plan *p,const char *keyword,const char *text)
 {
-    add(p,"%s ",keyword); size_t from=p->used; add(p,"%s\n",text); if(p->no_memory) return;
-    for(size_t i=from;i+1<p->used;++i) if((unsigned char)p->text[i]<' ') p->text[i]=' ';
+    add(p,"%s",keyword); size_t from=p->used,to=from; add(p," %s",text); if(p->no_memory) return;
+    for(size_t i=from;i<p->used;++i)
+        if((unsigned char)p->text[i]>' ') p->text[to++]=p->text[i];
+        else if(i==from || p->text[to-1]!=' ') p->text[to++]=' ';
+    if(to>from+1 && p->text[to-1]==' ') --to;
+    p->used=to; p->text[to]='\0'; add(p,"\n");
 }
 static int integer(const value *v,long low,long high,long *out)
 {

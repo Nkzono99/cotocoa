@@ -18,9 +18,9 @@ program table
 
   call get_environment_variable('COTOCOA_TEST_TABLE', settings)
   call export%read('sim', trim(settings), provides, status)
-  if (status%code /= 0) call stop_with(status%message)
+  if (status%code /= 0) call ctca_export_stop(status)
   call ctca_export_launch(export, status)
-  if (status%code /= 0) call stop_with(status%message)
+  if (status%code /= 0) call ctca_export_stop(status)
   call MPI_Init(ierr)
   call ctx%open('sim', plan=export%plan())
   call export%release()
@@ -29,7 +29,9 @@ program table
   call ctx%define('wave', [3_c_int64_t*ranks], [3_c_int64_t*rank], [3_c_int64_t], axes=['x'])
   call ctx%define_rows('cells', ['id  ', 'x   ', 'slow'], id_column=1)
   evaluated = 0
+  call get_environment_variable('COTOCOA_TEST_STOP', length=i)
   do s = 0, 9
+    if (i > 0 .and. s == 5) error stop 'the simulation fails'
     id = [(3*rank + i, i=0, 2)]
     x = id + 0.5_c_double
     slow = -1
@@ -50,12 +52,4 @@ program table
   if (evaluated /= 6) error stop 'the column was not evaluated at just the steps that need it'
   call ctx%close()
   call MPI_Finalize(ierr)
-
-contains
-
-  subroutine stop_with(message)
-    character(len=*), intent(in) :: message
-    write (*, '(a)') trim(message)
-    error stop 3
-  end subroutine
 end program table

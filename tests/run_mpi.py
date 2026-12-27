@@ -258,6 +258,9 @@ def launch():
     table['connections'][0]['columns'] = ['id', 'fast']
     execute('launch-export-table-wrong', [*start, '4', str(BUILD/'tests/table_fortran')], {'COTOCOA_TEST_TABLE': json.dumps(table)},
             failure="[export] connection 1 (cells -> first.slow): cells has no column 'fast'; it has id, x, slow")
+    # The receivers wait for a simulation that has gone, and this launcher does not end them.
+    execute('launch-export-table-stop', ['srun', '--kill-on-bad-exit=0', '-n', '6', str(BUILD/'tests/table_fortran')],
+            {**env_table, 'COTOCOA_TEST_STOP': '1'}, failure='program=sim: the program ended before it closed its context', timeout=60)
     execute('launch-no-plan', _launch_command('slurm', steps, OUTPUT, 8, 'none'), failure='no program brought a plan')
     path = OUTPUT/'launch-probe.yaml'
     plan = OUTPUT/'launch-probe-run/cotocoa.plan'

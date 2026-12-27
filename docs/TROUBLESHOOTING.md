@@ -196,6 +196,13 @@ Contextを開く前に長い初期化処理をしている場合も、その間�
 600秒（`timeout_seconds` を書いたときはその秒数）待っても揃わなければ、
 `timeout waiting for the other programs of the job to open a context` と表示して、ジョブを中断します。
 
+### 送信側がエラーで終わったのに、ジョブが終わらない
+
+Contextを開いたまま終わったプログラムがあると、CoToCoAがジョブ全体を止め、`the program ended before it closed its context` と表示します。
+Fortranの `error stop`、`stop`、Cの `exit` で終わった場合が当てはまります。その前に、プログラム自身のエラーが表示されています。
+シグナル（セグメンテーション違反など）で終わった場合は、起動コマンドが止めます。
+`srun` では `--kill-on-bad-exit=1` を付けてください。
+
 ### 原因が分からないとき
 
 止まったジョブを手で止める代わりに、設定ファイルに[時間制限](RUNNING.md#時間制限を設ける)を書いておく方法があります。

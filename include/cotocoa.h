@@ -128,7 +128,9 @@ int cotocoa_launch(const char *command, cotocoa_error *error);
  * plan is the text for cotocoa_open, and lives as long as the object. ranks is the
  * number of ranks that the programs with a command take.
  * launch gives them the last ranks of the job, in the order of their names; there it
- * does not return. It returns COTOCOA_OK on the ranks of the simulation. */
+ * does not return. It returns COTOCOA_OK on the ranks of the simulation.
+ * stop ends the program because of an error of read or launch, which every process of
+ * the job gets: rank 0 writes the message, and is not ended by the others before. */
 typedef struct cotocoa_export cotocoa_export;
 int cotocoa_export_read(const char *program, const char *settings, const char *provides,
                         cotocoa_export **out, cotocoa_error *error);
@@ -136,6 +138,7 @@ const char *cotocoa_export_plan(const cotocoa_export *table);
 int cotocoa_export_ranks(const cotocoa_export *table);
 int cotocoa_export_launch(const cotocoa_export *table, cotocoa_error *error);
 void cotocoa_export_release(cotocoa_export *table);
+void cotocoa_export_stop(const cotocoa_error *error);
 
 /* shape holds ndim entries, first axis first. */
 cotocoa_array_view cotocoa_view_f64(const double *data, int ndim,

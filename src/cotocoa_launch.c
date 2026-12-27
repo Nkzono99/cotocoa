@@ -1,7 +1,6 @@
 /* For programs that decide before MPI_Init what a process of the job shall be. */
 #define _POSIX_C_SOURCE 200809L
 #include "cotocoa_internal.h"
-#ifndef COTOCOA_WITHOUT_MPI
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -30,6 +29,16 @@ int cotocoa_launch_rank(void)
     static const char *const names[]={"PMI_RANK","OMPI_COMM_WORLD_RANK","MV2_COMM_WORLD_RANK","PMIX_RANK","SLURM_PROCID",NULL};
     return from_launcher(names);
 }
+/* Every process of the job comes here with the same message, and the end of the first may end the others: all of them
+ * have to leave time for rank 0, which writes at once. It may be missing here, where it is another program. */
+void cotocoa_export_stop(const cotocoa_error *error)
+{
+    fflush(NULL);
+    if(cotocoa_launch_rank()>0) sleep(2);
+    fprintf(stderr,"%s\n",error ? error->message : "[export]: unknown error");
+    exit(EXIT_FAILURE);
+}
+#ifndef COTOCOA_WITHOUT_MPI
 int cotocoa_launch_size(void)
 {
     static const char *const names[]={"PMI_SIZE","OMPI_COMM_WORLD_SIZE","MV2_COMM_WORLD_SIZE","PMIX_SIZE","SLURM_STEP_NUM_TASKS","SLURM_NTASKS",NULL};

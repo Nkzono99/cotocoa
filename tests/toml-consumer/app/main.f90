@@ -26,7 +26,7 @@ program toml_consumer
   call read(program_table//phi//'line = {from = [0.5, 1, 0], to = [2.5, 1, 0], count = 3}|')
   call expect('real numbers', start//'every 1|point 0.5 1 0|point 1.5 1 0|point 2.5 1 0|')
   call read(program_table//phi//'trigger = """|max(phi) > 1|  or min(phi) < -5"""|')
-  call expect('a text of several lines', start//'every 1|trigger max(phi) > 1   or min(phi) < -5|')
+  call expect('a text of several lines', start//'every 1|trigger max(phi) > 1 or min(phi) < -5|')
 
   call read('text = "a'//bs//'"b'//bs//bs//'c'//bs//'t"|list = [[1, 2.5], []]|empty = {}|no = false|day = 2026-12-27|big = inf|')
   call check('every type of value', ctca_json(document) == '{"text":"a'//bs//'"b'//bs//bs//'c'//bs//'u0009","list":[[1,'// &

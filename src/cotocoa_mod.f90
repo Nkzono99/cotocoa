@@ -1,12 +1,12 @@
 module cotocoa
   use, intrinsic :: iso_c_binding
-  use cotocoa_table, only: c_error, ctca_export, ctca_status, set_status
+  use cotocoa_table, only: c_error, ctca_export, ctca_export_stop, ctca_status, set_status
   implicit none
   private
   public :: ctca_context, ctca_message, ctca_status, ctca_ticket, ctca_assembler
   public :: ctca_column, ctca_row_filter, ctca_column_of
   public :: ctca_launch_rank, ctca_launch_size, ctca_launch
-  public :: ctca_export, ctca_export_launch
+  public :: ctca_export, ctca_export_launch, ctca_export_stop
   integer, parameter, public :: COTOCOA_FLOAT64=1, COTOCOA_FLOAT32=2, COTOCOA_INT32=3
   integer, parameter, public :: COTOCOA_STREAM=0, COTOCOA_TASK=1
   integer, parameter, public :: COTOCOA_ALL=0, COTOCOA_LATEST=1

@@ -4,7 +4,7 @@ module cotocoa_table
   use, intrinsic :: iso_c_binding
   implicit none
   private
-  public :: ctca_export, ctca_status, c_error, set_status
+  public :: ctca_export, ctca_status, ctca_export_stop, c_error, set_status
 
   type :: ctca_status
     integer :: code = 0
@@ -49,6 +49,10 @@ module cotocoa_table
     subroutine c_export_release(handle) bind(c, name='cotocoa_export_release')
       import
       type(c_ptr), value :: handle
+    end subroutine
+    subroutine c_export_stop(error) bind(c, name='cotocoa_export_stop')
+      import
+      type(c_error), intent(in) :: error
     end subroutine
     function c_length(text) bind(c, name='strlen') result(length)
       import
@@ -125,6 +129,21 @@ contains
     type(c_ptr) :: handle
     handle = self%handle
   end function
+
+  !> End the program because of an error of read or launch, which every process of the job gets. The message comes from
+  !> rank 0; a launcher may end the job with the first process that ends, so the others leave it the time.
+  subroutine ctca_export_stop(status)
+    type(ctca_status), intent(in) :: status
+    type(c_error) :: error
+    integer :: i, length
+    length = min(len_trim(status%message), size(error%message) - 1)
+    error%code = status%code
+    error%message = c_null_char
+    do i = 1, length
+      error%message(i) = status%message(i:i)
+    end do
+    call c_export_stop(error)
+  end subroutine
 
   subroutine set_status(rc, error, status)
     integer(c_int), intent(in) :: rc

@@ -62,7 +62,7 @@ OPTIONS = [
     ({'line': {'from': [0, 1], 'to': [2, 1], 'count': 3}}, ['every 1', 'point 0 1', 'point 1 1', 'point 2 1']),
     ({'columns': ['x', 'id'], 'sample': 10}, ['every 1', 'sample 10', 'columns x id']),
     ({'selection': 'vz < 0 and not (x < 4 or x > 12)'}, ['every 1', 'where vz < 0 and not (x < 4 or x > 12)']),
-    ({'trigger': 'max(rho) > 1\n  or min(phi) < -5\t'}, ['every 1', 'trigger max(rho) > 1   or min(phi) < -5 ']),
+    ({'trigger': 'max(rho) > 1\n  or min(phi) < -5\t'}, ['every 1', 'trigger max(rho) > 1 or min(phi) < -5']),
     ({'name': 'mine', 'units': 'elementary charges', 'time_unit': '\u00b5s'}, ['every 1', 'units elementary charges', 'time_unit \u00b5s']),
 ]
 

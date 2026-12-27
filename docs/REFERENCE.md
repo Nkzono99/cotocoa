@@ -88,6 +88,7 @@ MPIを初期化する前に使います（[1つの実行ファイルから起動
 | --- | --- | --- | --- |
 | [入力ファイルの `[export]`](EXPORT-TABLE.md)を読む | `ctca_read_export`・`table%read` | `cotocoa_export_read` | なし |
 | `[export]` の受け手を起動する | `ctca_export_launch(table)` | `cotocoa_export_launch(table, &error)` | なし |
+| `[export]` のエラーを表示して終わる | `ctca_export_stop(status)` | `cotocoa_export_stop(&error)` | なし |
 | 起動されたジョブの中での番号 | `ctca_launch_rank()` | `cotocoa_launch_rank()` | なし |
 | 起動されたジョブのプロセス数 | `ctca_launch_size()` | `cotocoa_launch_size()` | なし |
 | このプロセスの場所で別のコマンドを動かす | `ctca_launch(command)` | `cotocoa_launch(command, &error)` | なし |

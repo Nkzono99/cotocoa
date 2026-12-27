@@ -1,11 +1,11 @@
 !> For simulations that read their input with toml-f: the [export] table of the document as a CoToCoA plan.
 module cotocoa_toml
   use, intrinsic :: iso_fortran_env, only: int64, real64
-  use cotocoa_table, only: ctca_export, ctca_status
+  use cotocoa_table, only: ctca_export, ctca_export_stop, ctca_status
   use tomlf, only: get_value, toml_array, toml_key, toml_keyval, toml_stat, toml_table, toml_value, len
   implicit none
   private
-  public :: ctca_export, ctca_status, ctca_read_export, ctca_json
+  public :: ctca_export, ctca_status, ctca_read_export, ctca_export_stop, ctca_json
 
 contains
 
