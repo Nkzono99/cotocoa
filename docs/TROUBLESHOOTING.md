@@ -225,6 +225,21 @@ runtime:
 | `needs a native int32/float32/float64 NumPy array with one to three dimensions` | （Python）渡したものがNumPy配列でない、または型が対応外。`int64` の配列やリストは、`np.asarray(x, dtype=...)` で変換する |
 | `send/submit requires the Context of a sending program and a port` | 受信側のプログラムで送信しようとした |
 
+### 値をやりとりする（input）
+
+[別のプログラムが計算した値を使う](INPUTS.md)ときのメッセージです。
+
+| メッセージ | 原因と対処 |
+| --- | --- |
+| `program ... does not take '...'; it takes ...` | 接続の `to` のポート名が、シミュレーションが `define_input` した名前にない。綴りを確認する |
+| `input ...: call define_input for it first` | `define_input` していない名前で `input` を呼んだ |
+| `define_input ...: needs one to three axes and float64 or float32` | 登録した次元か型が対応外 |
+| `input ...: the values need a float64 array of (...) without gaps` | `input` に渡した配列の形か型が、登録した部分と違う。または、要素が続いていない |
+| `input ...: at step N it asks for step M, whose time needs time_step` | `time` を渡して、別のステップの値も尋ねている（`ahead` か、`every` の倍数でない始まり）。1ステップの長さを `time_step` に渡す |
+| `input ...: step N does not come after step M` | `step` が前の呼び出しより大きくない |
+| `reply ...: an array of (...) is wanted, not of (...)` | モデルが返した配列の形が違う。`shape` と同じ形にする |
+| `copy_to: the message asks for a value and has no data` | （Fortran）値を尋ねるメッセージから、データを取り出そうとした。`message%kind()` を調べて `reply` で答える |
+
 ### 受信側
 
 | メッセージ | 原因と対処 |
