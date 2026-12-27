@@ -53,8 +53,15 @@ typedef struct {
     int64_t step;
 } port;
 
+/* A quantity that a trigger compares. */
 typedef struct {
-    int connection, port, trigger_port;     /* ports: -1 until defined */
+    int port, evaluated;        /* port: -1 until defined; evaluated: this rank's part of the current step */
+    selection chosen; share mine; double points;
+    double local[2], global[2];
+} watch;
+
+typedef struct {
+    int connection, port;                   /* port: -1 until defined */
     /* what this rank contributes */
     int dtype, wire, combine;               /* combine: shares overlap in the result */
     int contributes;
@@ -73,14 +80,13 @@ typedef struct {
     int out_ndim; int64_t out_shape[3], out_elements;
     int64_t *definition; int definition_words; MPI_Request definition_request;  /* rank 0 */
     /* the current step */
-    int64_t step; int have_step, active, packed, evaluated, slot;
+    int64_t step; int have_step, active, packed, slot;
     cotocoa_send_options options;
     int64_t row_elements;
     /* room for the next frame of a `latest` connection */
     int deciding, decision, spare; int64_t decision_step; MPI_Request decision_request;
     /* trigger */
-    selection watched; share watched_mine; double watched_count;
-    int undecided; double value, local[2], global[2]; MPI_Request trigger_request;
+    watch *watches; int watch_count, undecided; MPI_Request trigger_requests[COTOCOA_MAX_QUANTITIES];
 } export;
 
 struct ctco_exports {
@@ -102,8 +108,11 @@ static struct ctco_exports *exports_of(cotocoa_context *ctx)
         ctco_connection *c=&p->connections[i];
         if(c->producer!=ctx->program || c->kind!=CTCO_STREAM) continue;
         export *e=&x->list[x->count++];
-        e->connection=i; e->port=e->trigger_port=-1;
-        e->decision_request=e->trigger_request=e->definition_request=MPI_REQUEST_NULL;
+        e->connection=i; e->port=-1; e->decision_request=e->definition_request=MPI_REQUEST_NULL;
+        if(!c->extract.trigger) continue;
+        e->watch_count=c->extract.trigger->quantity_count;
+        if(!(e->watches=calloc((size_t)e->watch_count,sizeof(watch)))) ctco_fatal(ctx,"cannot allocate exports");
+        for(int k=0;k<e->watch_count;++k) e->watches[k].port=-1;
     }
     ctx->exports=x; return x;
 }
@@ -114,7 +123,7 @@ static int find_port(const struct ctco_exports *x,const char *name)
     for(int i=0;i<x->port_count;++i) if(!strcmp(x->ports[i].name,name)) return i;
     return -1;
 }
-/* 1 if a connection takes this port or watches it for its trigger. */
+/* 1 if a connection takes this port or watches it for a trigger. */
 static int add_port(cotocoa_context *ctx,const char *name,int form,port **out,cotocoa_error *error)
 {
     if(!ctx || ctx->role!=CTCO_PRODUCER || !name || !*name || strlen(name)>63)
@@ -131,10 +140,13 @@ static int add_port(cotocoa_context *ctx,const char *name,int form,port **out,co
     for(int i=0;i<x->count;++i) {
         ctco_connection *c=connection_of(ctx,&x->list[i]);
         if(!strcmp(c->source_port,name)) { x->list[i].port=x->port_count-1; q->used=ctx->routes[x->list[i].connection].published=1; }
-        if(c->extract.trigger && !strcmp(c->extract.trigger_port,name)) { x->list[i].trigger_port=x->port_count-1; q->used=1; }
+        for(int k=0;k<x->list[i].watch_count;++k)
+            if(!strcmp(c->extract.trigger->quantities[k].port,name)) { x->list[i].watches[k].port=x->port_count-1; q->used=1; }
     }
     return q->used;
 }
+static int watches_port(const export *e,int number)
+{ for(int k=0;k<e->watch_count;++k) if(e->watches[k].port==number) return 1; return 0; }
 static int axis_of(const cotocoa_grid *g,const char *name)
 {
     for(int d=0;d<g->ndim;++d) if(!strcmp(g->axes[d],name)) return d;
@@ -222,6 +234,7 @@ static int choose_points(cotocoa_context *ctx,export *e,const cotocoa_grid *g,co
 static int choose_grid(cotocoa_context *ctx,export *e,const cotocoa_grid *g,char out_axes[3][64],cotocoa_error *error)
 {
     ctco_connection *c=connection_of(ctx,e); ctco_extract *x=&c->extract;
+    if(x->where) return ctco_fail(error,COTOCOA_INVALID,"connection %s: %s is a grid; a selection with and, or, not is for rows. Give a range for each axis",c->name,c->source_port);
     if(x->column_count || x->sample!=1) return ctco_fail(error,COTOCOA_INVALID,"connection %s: %s is a grid; columns and sample are for rows",c->name,c->source_port);
     for(int d=0;d<3;++d) { e->needed_low[d]=INT64_MAX; e->needed_high[d]=-1; e->part_shape[d]=e->out_shape[d]=1; }
     e->dtype=x->dtype ? x->dtype : g->dtype;
@@ -339,10 +352,10 @@ int cotocoa_define_grid(cotocoa_context *ctx,const char *name,const cotocoa_grid
             if(any) return rc ? rc : ctco_fail(error,any,"define %s: another rank failed",name);
             build_definition(ctx,e,q,out_axes);
         }
-        if(e->trigger_port==number) {
-            if((rc=choose(c->name,g,c->extract.trigger_ranges,c->extract.trigger_range_count,&e->watched,error))) return rc;
-            intersect(g,&e->watched,&e->watched_mine);
-            e->watched_count=(double)e->watched.count[0]*(double)e->watched.count[1]*(double)e->watched.count[2];
+        for(int k=0;k<e->watch_count;++k) {
+            watch *w=&e->watches[k]; const ctco_quantity *u=&c->extract.trigger->quantities[k]; if(w->port!=number) continue;
+            if((rc=choose(c->name,g,u->ranges,u->range_count,&w->chosen,error))) return rc;
+            intersect(g,&w->chosen,&w->mine); w->points=(double)w->chosen.count[0]*(double)w->chosen.count[1]*(double)w->chosen.count[2];
         }
     }
     return COTOCOA_OK;
@@ -363,7 +376,7 @@ int cotocoa_define_rows(cotocoa_context *ctx,const char *name,int columns,const 
     struct ctco_exports *x=ctx->exports; int number=x->port_count-1;
     for(int i=0;i<x->count;++i) {
         export *e=&x->list[i]; ctco_connection *c=connection_of(ctx,e); ctco_extract *t=&c->extract;
-        if(e->trigger_port==number) return ctco_fail(error,COTOCOA_INVALID,"connection %s: a trigger watches a grid, not the rows of %s",c->name,name);
+        if(watches_port(e,number)) return ctco_fail(error,COTOCOA_INVALID,"connection %s: a trigger watches a grid, not the rows of %s",c->name,name);
         if(e->port!=number) continue;
         if(t->reduce || t->point_count) return ctco_fail(error,COTOCOA_INVALID,"connection %s: %s has rows; reduce and points are for grids",c->name,name);
         e->contributes=1; e->dtype=e->wire=t->dtype ? t->dtype : COTOCOA_FLOAT64;
@@ -374,6 +387,12 @@ int cotocoa_define_rows(cotocoa_context *ctx,const char *name,int columns,const 
             if(j==columns) return ctco_fail(error,COTOCOA_INVALID,"connection %s: %s has no column '%s'; it has %s",c->name,name,t->columns[k],listed);
             e->columns[k]=j;
             if(j==q->id_column) e->id_output=k;
+        }
+        for(int k=0;t->where && k<t->where->term_count;++k) {
+            ctco_term *w=&t->where->terms[k]; if(w->op!=CTCO_WITHIN) continue;
+            int j=0; while(j<columns && strcmp(w->range.name,q->columns[j])) ++j;
+            if(j==columns) return ctco_fail(error,COTOCOA_INVALID,"connection %s: %s has no column '%s'; it has %s",c->name,name,w->range.name,listed);
+            w->subject=j;
         }
         for(int k=0;k<t->range_count;++k) {
             int j=0; while(j<columns && strcmp(t->ranges[k].name,q->columns[j])) ++j;
@@ -397,8 +416,8 @@ static int check_ports(cotocoa_context *ctx,struct ctco_exports *x,cotocoa_error
         export *e=&x->list[i]; ctco_connection *c=connection_of(ctx,e);
         if(e->port<0 && c->extract.given) return ctco_fail(error,COTOCOA_INVALID,"connection %s: program %s does not provide '%s'; it provides %s",
             c->name,ctx->plan.programs[ctx->program].name,c->source_port,known);
-        if(e->trigger_port<0 && c->extract.trigger) return ctco_fail(error,COTOCOA_INVALID,"connection %s: the trigger watches '%s', which program %s does not provide; it provides %s",
-            c->name,c->extract.trigger_port,ctx->plan.programs[ctx->program].name,known);
+        for(int k=0;k<e->watch_count;++k) if(e->watches[k].port<0) return ctco_fail(error,COTOCOA_INVALID,"connection %s: the trigger watches '%s', which program %s does not provide; it provides %s",
+            c->name,c->extract.trigger->quantities[k].port,ctx->plan.programs[ctx->program].name,known);
     }
     x->checked=1; return COTOCOA_OK;
 }
@@ -453,15 +472,30 @@ static inline int64_t nan_sign(const double *v) { int64_t b; memcpy(&b,v,8); ret
 #endif
 static inline int is_nan(double v) { return nan_sign(&v)<0; }
 static double neutral(int op) { return op==CTCO_SUM ? 0 : (op==CTCO_MIN ? INFINITY : -INFINITY); }
-/* The value of the trigger is known: send the packed frame or forget it. A NaN meets every condition, so that a run
- * that goes wrong does not go unnoticed. */
+static int combined(int op) { return op==CTCO_MEAN ? CTCO_SUM : op; }
+/* The quantities of the trigger are known. A NaN in any of them meets every condition, so that a run that goes wrong
+ * does not go unnoticed. */
+static int condition_holds(const export *e,const ctco_condition *c)
+{
+    double v[COTOCOA_MAX_QUANTITIES]; int holds[COTOCOA_MAX_TERMS],top=0;
+    for(int k=0;k<e->watch_count;++k) {
+        const watch *w=&e->watches[k]; v[k]=c->quantities[k].reduce==CTCO_MEAN ? w->global[0]/w->points : w->global[0];
+        if(w->global[1]!=0 || is_nan(v[k])) return 1;
+    }
+    for(int k=0;k<c->term_count;++k) {
+        const ctco_term *t=&c->terms[k];
+        if(t->op==CTCO_WITHIN) holds[top++]=v[t->subject]>=t->range.low && v[t->subject]<=t->range.high;
+        else if(t->op==CTCO_NOT) holds[top-1]=!holds[top-1];
+        else { --top; holds[top-1]=t->op==CTCO_AND ? holds[top-1] && holds[top] : holds[top-1] || holds[top]; }
+    }
+    return holds[0];
+}
+/* Send the packed frame or forget it. */
 static void decide(cotocoa_context *ctx,export *e)
 {
-    ctco_extract *x=&connection_of(ctx,e)->extract; ctco_route *r=&ctx->routes[e->connection];
-    double value=x->trigger_reduce==CTCO_MEAN ? e->global[0]/e->watched_count : e->global[0];
     e->undecided=0; --ctx->exports->undecided;
-    if(e->global[1]!=0 || is_nan(value) || (x->trigger==CTCO_ABOVE ? value>x->threshold : value<x->threshold)) send_frame(ctx,e,&ctx->exports->ports[e->port]);
-    else { r->next_slot=e->slot; e->spare=1; }      /* the slot was not used */
+    if(condition_holds(e,connection_of(ctx,e)->extract.trigger)) send_frame(ctx,e,&ctx->exports->ports[e->port]);
+    else { ctx->routes[e->connection].next_slot=e->slot; e->spare=1; }      /* the slot was not used */
 }
 void ctco_exports_progress(cotocoa_context *ctx)
 {
@@ -469,7 +503,7 @@ void ctco_exports_progress(cotocoa_context *ctx)
     if(!x || !x->undecided) return;
     int connection=ctx->current_connection; int64_t step=ctx->current_step;     /* of the caller, for its messages */
     for(int i=0;i<x->count && x->undecided;++i) if(x->list[i].undecided) {
-        int done; MPI_Test(&x->list[i].trigger_request,&done,MPI_STATUS_IGNORE);
+        int done; MPI_Testall(x->list[i].watch_count,x->list[i].trigger_requests,&done,MPI_STATUSES_IGNORE);
         if(done) decide(ctx,&x->list[i]);
     }
     ctx->current_connection=connection; ctx->current_step=step;
@@ -489,11 +523,15 @@ void ctco_exports_settle(cotocoa_context *ctx)
 }
 static void start_trigger(cotocoa_context *ctx,export *e)
 {
-    if(!e->packed || !e->evaluated) return;
-    int reduce=connection_of(ctx,e)->extract.trigger_reduce,bad=is_nan(e->value);
-    /* MPI does not say what the maximum of a NaN and a number is, so that travels beside the value. */
-    e->local[0]=bad ? neutral(reduce==CTCO_MEAN ? CTCO_SUM : reduce) : e->value; e->local[1]=bad ? (reduce==CTCO_MIN ? -1 : 1) : 0;
-    MPI_Iallreduce(e->local,e->global,2,MPI_DOUBLE,reduce==CTCO_MIN ? MPI_MIN : (reduce==CTCO_MAX ? MPI_MAX : MPI_SUM),ctx->agree_comm,&e->trigger_request);
+    if(!e->packed) return;
+    for(int k=0;k<e->watch_count;++k) if(!e->watches[k].evaluated) return;
+    for(int k=0;k<e->watch_count;++k) {
+        watch *w=&e->watches[k]; int op=combined(connection_of(ctx,e)->extract.trigger->quantities[k].reduce),bad=is_nan(w->local[0]);
+        /* MPI does not say what the maximum of a NaN and a number is, so that travels beside the value. */
+        if(bad) w->local[0]=neutral(op);
+        w->local[1]=bad ? (op==CTCO_MIN ? -1 : 1) : 0;
+        MPI_Iallreduce(w->local,w->global,2,MPI_DOUBLE,op==CTCO_MIN ? MPI_MIN : (op==CTCO_MAX ? MPI_MAX : MPI_SUM),ctx->agree_comm,&e->trigger_requests[k]);
+    }
     e->undecided=1; ++ctx->exports->undecided;
 }
 /* Rank 0 knows whether the consumer has given back the next slot of a `latest`
@@ -520,7 +558,8 @@ static int activate(cotocoa_context *ctx,export *e,int64_t step)
 {
     if(e->have_step && e->step==step) return e->active;
     ctco_connection *c=connection_of(ctx,e);
-    e->have_step=1; e->step=step; e->active=e->packed=e->evaluated=0;
+    e->have_step=1; e->step=step; e->active=e->packed=0;
+    for(int k=0;k<e->watch_count;++k) e->watches[k].evaluated=0;
     if(!on_schedule(&c->extract,step)) { look_ahead(ctx,e,step); return 0; }
     finish_trigger(ctx,e);
     if(c->delivery==CTCO_LATEST) {
@@ -580,7 +619,7 @@ int cotocoa_wants(cotocoa_context *ctx,const char *name,int64_t step,int *wanted
     if(!x->ports[number].used) return COTOCOA_OK;
     ctco_exports_progress(ctx);
     for(int i=0;i<x->count;++i)
-        if(x->list[i].port==number || x->list[i].trigger_port==number) *wanted|=activate(ctx,&x->list[i],step);
+        if(x->list[i].port==number || watches_port(&x->list[i],number)) *wanted|=activate(ctx,&x->list[i],step);
     return COTOCOA_OK;
 }
 int cotocoa_needed(cotocoa_context *ctx,const char *name,int64_t offset[3],int64_t count[3],cotocoa_error *error)
@@ -595,8 +634,9 @@ int cotocoa_needed(cotocoa_context *ctx,const char *name,int64_t offset[3],int64
                 if(e->needed_low[d]<low[d]) low[d]=e->needed_low[d];
                 if(e->needed_high[d]>high[d]) high[d]=e->needed_high[d];
             }
-            if(e->trigger_port==number && e->watched_mine.count[0]) {
-                int64_t a=e->watched.low[d]+e->watched_mine.first[d]*e->watched.stride[d],b=a+(e->watched_mine.count[d]-1)*e->watched.stride[d];
+            for(int k=0;k<e->watch_count;++k) {
+                const watch *w=&e->watches[k]; if(w->port!=number || !w->mine.count[0]) continue;
+                int64_t a=w->chosen.low[d]+w->mine.first[d]*w->chosen.stride[d],b=a+(w->mine.count[d]-1)*w->chosen.stride[d];
                 if(a<low[d]) low[d]=a;
                 if(b>high[d]) high[d]=b;
             }
@@ -734,24 +774,24 @@ int cotocoa_publish(cotocoa_context *ctx,const char *name,const cotocoa_array_vi
     int checked=0;
     for(int i=0;i<x->count;++i) {
         export *e=&x->list[i];
-        int data=e->port==number,watched=e->trigger_port==number;
+        int data=e->port==number,watched=watches_port(e,number),owns=data && e->contributes;
         if((!data && !watched) || !activate(ctx,e,o->step)) continue;
-        if((data && e->packed) || (watched && e->evaluated)) return ctco_fail(error,COTOCOA_STATE,"publish %s: step %lld was published before",name,(long long)o->step);
-        if(!checked && ((data && e->contributes) || (watched && e->watched_mine.count[0]))) {
+        int before=data && e->packed;
+        for(int k=0;k<e->watch_count;++k) if(e->watches[k].port==number) { before|=e->watches[k].evaluated; owns|=e->watches[k].mine.count[0]>0; }
+        if(before) return ctco_fail(error,COTOCOA_STATE,"publish %s: step %lld was published before",name,(long long)o->step);
+        if(!checked && owns) {
             if((rc=ctco_check_view(name,a,1,error))) return rc;
             if(a->dtype!=q->grid.dtype || a->ndim!=q->grid.ndim) return ctco_fail(error,COTOCOA_INVALID,"publish %s: the array differs in type or dimensions from its definition",name);
             checked=1;
         }
-        if(watched) {
-            e->value=neutral(connection_of(ctx,e)->extract.trigger_reduce==CTCO_MEAN ? CTCO_SUM : connection_of(ctx,e)->extract.trigger_reduce);
-            if(e->watched_mine.count[0]) {
-                int64_t low[3],high[3]; static const int all[3]={1,1,1};
-                int op=connection_of(ctx,e)->extract.trigger_reduce; if(op==CTCO_MEAN) op=CTCO_SUM;
-                for(int d=0;d<3;++d) { low[d]=e->watched.low[d]+e->watched_mine.first[d]*e->watched.stride[d]; high[d]=low[d]+(e->watched_mine.count[d]-1)*e->watched.stride[d]; }
-                if(!covers(a,o->offset,a->ndim,low,high)) return ctco_fail(error,COTOCOA_INVALID,"publish %s: the array does not cover the part of the grid this rank owns",name);
-                walk(&e->watched,&e->watched_mine,all,op,COTOCOA_FLOAT64,a,o->offset,(char *)&e->value);
-            }
-            e->evaluated=1;
+        for(int k=0;k<e->watch_count;++k) {
+            watch *w=&e->watches[k]; int op=combined(connection_of(ctx,e)->extract.trigger->quantities[k].reduce); if(w->port!=number) continue;
+            w->local[0]=neutral(op); w->evaluated=1;
+            if(!w->mine.count[0]) continue;
+            int64_t low[3],high[3]; static const int all[3]={1,1,1};
+            for(int d=0;d<3;++d) { low[d]=w->chosen.low[d]+w->mine.first[d]*w->chosen.stride[d]; high[d]=low[d]+(w->mine.count[d]-1)*w->chosen.stride[d]; }
+            if(!covers(a,o->offset,a->ndim,low,high)) return ctco_fail(error,COTOCOA_INVALID,"publish %s: the array does not cover the part of the grid this rank owns",name);
+            walk(&w->chosen,&w->mine,all,op,COTOCOA_FLOAT64,a,o->offset,(char *)w->local);
         }
         if(data) {
             if(e->contributes && !covers(a,o->offset,a->ndim,e->needed_low,e->needed_high))
@@ -838,11 +878,35 @@ static int keep_within(const cotocoa_column *c,double low,double high,int64_t fi
     return kept;
 }
 /* Whole numbers above 2^53 are not all doubles. */
+static int is_whole(const port *q,int column)
+{ return column==q->id_column || (q->now[column].dtype==COTOCOA_INT64 && q->now[column].scale==1); }
 static int keep_between(const cotocoa_column *c,int64_t low,int64_t high,int64_t first,int *index,int n)
 {
     int64_t v[BLOCK]; int kept=0;
     gather_ids(c,first,index,n,v);
     for(int i=0;i<n;++i) { index[kept]=index[i]; kept+=v[i]>=low && v[i]<=high; }
+    return kept;
+}
+/* A selection with and, or and not. */
+static int keep_matching(const port *q,const ctco_condition *where,int64_t first,int *index,int n)
+{
+    unsigned char match[COTOCOA_MAX_TERMS/2+1][BLOCK]; int top=0,kept=0;
+    for(int k=0;k<where->term_count;++k) {
+        const ctco_term *t=&where->terms[k]; const cotocoa_column *c=&q->now[t->subject];
+        if(t->op==CTCO_NOT) for(int i=0;i<n;++i) match[top-1][i]^=1;
+        else if(t->op==CTCO_AND) { --top; for(int i=0;i<n;++i) match[top-1][i]&=match[top][i]; }
+        else if(t->op==CTCO_OR) { --top; for(int i=0;i<n;++i) match[top-1][i]|=match[top][i]; }
+        else if(is_whole(q,t->subject)) {
+            int64_t v[BLOCK]; gather_ids(c,first,index,n,v);
+            for(int i=0;i<n;++i) match[top][i]=(v[i]>=t->range.first)&(v[i]<=t->range.last);
+            ++top;
+        } else {
+            double v[BLOCK]; gather(c,first,index,n,v);
+            for(int i=0;i<n;++i) match[top][i]=(v[i]>=t->range.low)&(v[i]<=t->range.high);
+            ++top;
+        }
+    }
+    for(int i=0;i<n;++i) { index[kept]=index[i]; kept+=match[0][i]; }
     return kept;
 }
 /* Room for another block; the capacity stays a multiple of it, so that every column is aligned. */
@@ -881,9 +945,10 @@ int cotocoa_rows_scan(cotocoa_context *ctx,const char *name,int number,int64_t f
             for(int f=0;f<q->filter_count && n;++f) n=keep_within(&q->filters[f].column,q->filters[f].low,q->filters[f].high,start,index,n);
             for(int r=0;r<t->range_count && n;++r) {
                 const cotocoa_column *c=&q->now[e->range_column[r]]; const ctco_range *a=&t->ranges[r];
-                if(e->range_column[r]==q->id_column || (c->dtype==COTOCOA_INT64 && c->scale==1)) n=keep_between(c,a->first,a->last,start,index,n);
+                if(is_whole(q,e->range_column[r])) n=keep_between(c,a->first,a->last,start,index,n);
                 else n=keep_within(c,a->low,a->high,start,index,n);
             }
+            if(t->where && n) n=keep_matching(q,t->where,start,index,n);
             if(!n) continue;
             if(l->used+(size_t)n>l->capacity && !grow_lane(e,l)) return ctco_fail(error,COTOCOA_MEMORY,"rows_scan %s: cannot allocate %zu rows",name,l->used+(size_t)n);
             for(int j=0;j<e->column_count;++j) {
@@ -945,7 +1010,7 @@ void ctco_exports_free(cotocoa_context *ctx)
     for(int i=0;i<x->count;++i) {
         export *e=&x->list[i];
         for(int l=0;l<e->lane_count;++l) free(e->lanes[l].values);
-        free(e->lanes); free(e->terms); free(e->definition);
+        free(e->lanes); free(e->terms); free(e->watches); free(e->definition);
     }
     free(x->list); free(x->ports); free(x); ctx->exports=NULL;
 }

@@ -138,16 +138,16 @@ connections:
 | `every` | `1` | 1以上の整数 | 何ステップごとか。`start` から数える |
 | `start` | `0` | 整数 | 最初のステップ |
 | `stop` | なし | `start` 以上の整数 | 最後のステップ（含む） |
-| `selection` | 全体 | `{名前: 値}` | 格子では軸の範囲、行の表では列の値の範囲（下の表） |
+| `selection` | 全体 | `{名前: 値}`、行の表では `vz > 0 and not x < 10` のような条件も | 格子では軸の範囲、行の表では列の値の範囲（下の表）か[条件](EXPORT.md#条件の書き方) |
 | `reduce` | なし | `min`・`max`・`sum`・`mean`、または `{op: 演算, over: [軸, ...]}` | 1つの値、または残りの軸の配列にまとめる |
 | `points` | なし | `[[x, y, z], ...]` | 点の座標（格子点の番号、小数も可）。1〜65,536点 |
 | `line` | なし | `{from: [...], to: [...], count: N}` | 2点を結ぶ線の上の、両端を含む等間隔のN点。Nは2〜65,536 |
 | `columns` | すべての列 | 列の名前のリスト | 行の表の、届ける列と順序 |
 | `sample` | `1` | 1以上の整数 | 行の表を、およそN行に1行へ間引く |
 | `dtype` | 登録した型 | `float64`・`float32` | 届ける型。行の表の既定は `float64` |
-| `trigger` | なし | `{field, reduce, above か below, selection}` | 条件が成り立つときだけ取り出す |
+| `trigger` | なし | `max(rho, z=[0, 4]) > 3.0` のような[条件](EXPORT.md#条件の書き方) | 条件が成り立つときだけ取り出す |
 
-`selection` と、`trigger` の中の `selection` の書き方は次のとおりです。
+`selection` の `{名前: 値}` に書ける値は次のとおりです。`trigger` の `max(rho, z=[0, 4])` の範囲にも、格子の軸と同じ値を書きます。
 
 | 値 | 格子の軸 | 行の表の列 |
 | --- | --- | --- |
@@ -157,8 +157,6 @@ connections:
 | 負の数 | 末尾から数える（`-1` が末尾の点） | そのままの値 |
 
 格子の軸の値は整数で、登録した格子の範囲に収まっている必要があります。
-
-`trigger` の `field` は、同じプログラムが登録した格子のポート名です。`reduce` と、`above`・`below` のどちらか1つは必須です。
 
 数値を指数で書くときは、`1.0e+30` のように小数点と符号を付けてください。
 `1e30` は、YAMLでは文字列として読まれるので、エラーになります。
@@ -254,8 +252,8 @@ reduce max
 | `dtype float64`・`dtype float32` | `dtype` |
 | `select 名前 値` | `selection` の1点 |
 | `select 名前 下限 上限 [間隔]` | `selection` の範囲。軸や列ごとに1行 |
+| `where 条件` | 条件で書いた `selection`。YAMLと同じ文を1行で書く |
 | `reduce 演算 [軸 ...]` | `reduce`。軸は `over` |
 | `point x [y [z]]` | `points` の1点。点の数だけ並べる。`line` はこの形に直して書く |
 | `columns 名前 ...` | `columns` |
-| `trigger ポート 演算 above 値`・`trigger ポート 演算 below 値` | `trigger` |
-| `trigger_select ...` | `trigger` の中の `selection`。書き方は `select` と同じ |
+| `trigger 条件` | `trigger`。YAMLと同じ文を1行で書く |

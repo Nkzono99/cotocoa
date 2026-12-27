@@ -58,6 +58,119 @@ static int range(char **w,int n,ctco_range *ranges,int *used,int capacity)
     for(int i=0;i<*used;++i) if(!strcmp(r->name,ranges[i].name)) return 0;
     ++*used; return 1;
 }
+/* A condition, by recursive descent. `at` moves behind what was read; 0 means that it is not valid. */
+typedef struct { const char *at; ctco_condition *to; int trigger, depth; } reader;
+enum { EQUAL=1, DIFFERENT, NOT_ABOVE, NOT_BELOW, BELOW, ABOVE };
+static int in_name(char c) { return c=='_' || (c>='a' && c<='z') || (c>='A' && c<='Z') || (c>='0' && c<='9'); }
+static void skip_blanks(reader *r) { while(*r->at==' ') ++r->at; }
+static int token(reader *r,const char *text)
+{
+    skip_blanks(r); size_t n=strlen(text);
+    if(strncmp(r->at,text,n) || (in_name(*text) && in_name(r->at[n]))) return 0;
+    r->at+=n; return 1;
+}
+static int take(reader *r,size_t n,char *out)
+{ if(!n || n>63) return 0; memcpy(out,r->at,n); out[n]='\0'; r->at+=n; return 1; }
+static int number(reader *r,char *out)
+{
+    skip_blanks(r); const char *digits=r->at+(*r->at=='-' || *r->at=='+'); char *end; double v;
+    if(!(*digits>='0' && *digits<='9') && *digits!='.') return 0;
+    strtod(r->at,&end); return take(r,(size_t)(end-r->at),out) && real(out,&v);
+}
+static int identifier(reader *r,char *out)
+{
+    skip_blanks(r); size_t n=0; while(in_name(r->at[n])) ++n;
+    return take(r,n,out) && name(out) && strcmp(out,"and") && strcmp(out,"or") && strcmp(out,"not");
+}
+static int comparator(reader *r)
+{
+    static const char *const signs[]={"==","!=","<=",">=","<",">"};
+    for(int i=0;i<6;++i) if(token(r,signs[i])) return i+1;
+    return 0;
+}
+/* Narrow a range by `subject op number`. */
+static void bound(ctco_range *r,int op,const char *text)
+{
+    double v; real(text,&v);
+    if(op==EQUAL || op==DIFFERENT || op==NOT_BELOW) { r->low=fmax(r->low,v); int64_t n=whole(text,v,1); if(n>r->first) r->first=n; }
+    if(op==EQUAL || op==DIFFERENT || op==NOT_ABOVE) { r->high=fmin(r->high,v); int64_t n=whole(text,v,0); if(n<r->last) r->last=n; }
+    if(op==ABOVE) {
+        int64_t n=whole(text,v,0); r->low=fmax(r->low,nextafter(v,INFINITY));
+        if(n==INT64_MAX) r->last=INT64_MIN; else if(n+1>r->first) r->first=n+1;
+    }
+    if(op==BELOW) {
+        int64_t n=whole(text,v,1); r->high=fmin(r->high,nextafter(v,-INFINITY));
+        if(n==INT64_MIN) r->first=INT64_MAX; else if(n-1<r->last) r->last=n-1;
+    }
+}
+static ctco_term *term(reader *r,int op)
+{
+    ctco_condition *c=r->to; if(c->term_count==COTOCOA_MAX_TERMS) return NULL;
+    c->terms[c->term_count].op=op; return &c->terms[c->term_count++];
+}
+/* REDUCTION(PORT, AXIS=VALUE, AXIS=[LOW, HIGH, STRIDE]) */
+static int quantity(reader *r,int *subject)
+{
+    ctco_quantity q; ctco_condition *c=r->to; char w[5][64]; memset(&q,0,sizeof(q));
+    if(!identifier(r,w[0]) || !(q.reduce=one_of(w[0],reductions,4)) || !token(r,"(") || !identifier(r,q.port)) return 0;
+    while(token(r,",")) {
+        char *words[5]; int n=2;
+        for(int i=0;i<5;++i) words[i]=w[i];
+        if(!identifier(r,w[1]) || !token(r,"=")) return 0;
+        if(token(r,"[")) {
+            do if(n==5 || !number(r,w[n++])) return 0; while(token(r,","));
+            if(n<4 || !token(r,"]")) return 0;
+        } else if(!number(r,w[n++])) return 0;
+        if(!range(words,n,q.ranges,&q.range_count,3)) return 0;
+    }
+    if(!token(r,")")) return 0;
+    for(*subject=0;*subject<c->quantity_count;++*subject) if(!memcmp(&q,&c->quantities[*subject],sizeof(q))) return 1;
+    if(c->quantity_count==COTOCOA_MAX_QUANTITIES) return 0;
+    memcpy(&c->quantities[c->quantity_count++],&q,sizeof(q)); return 1;
+}
+/* SUBJECT op NUMBER, NUMBER op SUBJECT or NUMBER op SUBJECT op NUMBER */
+static int comparison(reader *r)
+{
+    static const int mirrored[]={0,EQUAL,DIFFERENT,NOT_BELOW,NOT_ABOVE,ABOVE,BELOW};
+    ctco_range a={.low=-INFINITY,.high=INFINITY,.first=INT64_MIN,.last=INT64_MAX,.stride=1};
+    char left[64],right[64]; int before=0,after,subject=0;
+    if(number(r,left) && !(before=comparator(r))) return 0;
+    if(!(r->trigger ? quantity(r,&subject) : identifier(r,a.name))) return 0;
+    after=comparator(r);
+    if((after ? !number(r,right) : !before) || (before && after && (before==DIFFERENT || after==DIFFERENT))) return 0;
+    if(before) bound(&a,mirrored[before],left);
+    if(after) bound(&a,after,right);
+    ctco_term *t=term(r,CTCO_WITHIN); if(!t) return 0;
+    t->range=a; t->subject=subject; return (before!=DIFFERENT && after!=DIFFERENT) || term(r,CTCO_NOT);
+}
+static int either(reader *r);
+static int single(reader *r)
+{
+    int good; if(r->depth==COTOCOA_MAX_TERMS) return 0;
+    ++r->depth;
+    if(token(r,"not")) good=single(r) && term(r,CTCO_NOT);
+    else if(token(r,"(")) good=either(r) && token(r,")");
+    else good=comparison(r);
+    --r->depth; return good;
+}
+static int both(reader *r)
+{
+    if(!single(r)) return 0;
+    while(token(r,"and")) if(!single(r) || !term(r,CTCO_AND)) return 0;
+    return 1;
+}
+static int either(reader *r)
+{
+    if(!both(r)) return 0;
+    while(token(r,"or")) if(!both(r) || !term(r,CTCO_OR)) return 0;
+    return 1;
+}
+static int condition(const char *text,int trigger,ctco_condition **out)
+{
+    if(*out || !(*out=calloc(1,sizeof(**out)))) return 0;
+    reader r={text,*out,trigger,0}; if(!either(&r)) return 0;
+    skip_blanks(&r); return !*r.at;
+}
 static int find_program(const ctco_plan *p,const char *text)
 {
     for(int i=0;i<p->program_count;++i) if(!strcmp(p->programs[i].name,text)) return i;
@@ -91,7 +204,8 @@ static int connection_line(ctco_plan *p,ctco_connection *c,char **w,int n,const 
         return n==2 && (x->dtype=one_of(w[1],types,2))!=0;
     }
     if(!strcmp(key,"select")) return range(w,n,x->ranges,&x->range_count,COTOCOA_MAX_COLUMNS);
-    if(!strcmp(key,"trigger_select")) return range(w,n,x->trigger_ranges,&x->trigger_range_count,3);
+    if(!strcmp(key,"where")) return condition(rest,0,&x->where);
+    if(!strcmp(key,"trigger")) return condition(rest,1,&x->trigger);
     if(!strcmp(key,"reduce")) {
         if(n<2 || n>5 || x->reduce || !(x->reduce=one_of(w[1],reductions,4))) return 0;
         for(int i=2;i<n;++i) if(!copy_name(x->over[x->over_count++],w[i])) return 0;
@@ -113,11 +227,6 @@ static int connection_line(ctco_plan *p,ctco_connection *c,char **w,int n,const 
         for(int i=1;i<n;++i) if(!copy_name(x->columns[x->column_count++],w[i])) return 0;
         return 1;
     }
-    if(!strcmp(key,"trigger")) {
-        static const char *const sides[]={"above","below"};
-        return n==5 && copy_name(x->trigger_port,w[1]) && (x->trigger_reduce=one_of(w[2],reductions,4)) &&
-            (x->trigger=one_of(w[3],sides,2)) && real(w[4],&x->threshold);
-    }
     return 0;
 }
 /* What only holds for the plan as a whole. Returns the reason if it is not valid. */
@@ -132,8 +241,7 @@ static const char *validate(ctco_plan *p)
         if(c->delivery==CTCO_LATEST && c->slots<2) return "latest needs at least two slots";
         if(x->trigger && c->slots<2) return "trigger needs at least two slots";
         if(x->stop<x->start) return "stop is before start";
-        if(x->point_count && (x->range_count || x->reduce || x->column_count)) return "points cannot be combined with select, reduce or columns";
-        if(x->trigger_range_count && !x->trigger) return "trigger_select needs a trigger";
+        if(x->point_count && (x->range_count || x->where || x->reduce || x->column_count)) return "points cannot be combined with select, reduce or columns";
         for(int j=0;j<i;++j) {
             ctco_connection *b=&p->connections[j];
             if(!strcmp(c->name,b->name)) return "two connections have the same name";
@@ -156,7 +264,9 @@ static const char *validate(ctco_plan *p)
 }
 void ctco_plan_free(ctco_plan *p)
 {
-    for(int i=0;i<p->connection_count;++i) free(p->connections[i].extract.points);
+    for(int i=0;i<p->connection_count;++i) {
+        ctco_extract *x=&p->connections[i].extract; free(x->points); free(x->where); free(x->trigger);
+    }
     free(p->connections); p->connections=NULL; p->connection_count=0;
 }
 int ctco_plan_parse(const char *text,ctco_plan *p,cotocoa_error *error)
@@ -172,7 +282,10 @@ int ctco_plan_parse(const char *text,ctco_plan *p,cotocoa_error *error)
         char *rest=line+strcspn(line," "); while(*rest==' ') ++rest;
         char value[4096]; strcpy(value,rest);
         char *w[MAX_WORDS],*state=NULL; int n=0;
-        for(char *t=strtok_r(line," ",&state);t;t=strtok_r(NULL," ",&state)) { if(n==MAX_WORDS) { reason="too many words"; goto bad; } w[n++]=t; }
+        for(char *t=strtok_r(line," ",&state);t;t=strtok_r(NULL," ",&state)) {
+            if(n==MAX_WORDS) { if(!strcmp(w[0],"where") || !strcmp(w[0],"trigger")) break; reason="too many words"; goto bad; }
+            w[n++]=t;
+        }
         if(number==1) { if(n!=2 || strcmp(w[0],"COTOCOA_PLAN") || strcmp(w[1],"1")) goto bad; continue; }
         if(!n) continue;
         reason="invalid line";
@@ -189,7 +302,11 @@ int ctco_plan_parse(const char *text,ctco_plan *p,cotocoa_error *error)
             p->connections=grown; c=&grown[p->connection_count++]; memset(c,0,sizeof(*c));
             c->slots=2; c->extract.every=1; c->extract.sample=1; c->extract.stop=INT64_MAX;
             if(!copy_name(c->name,w[1])) goto bad;
-        } else if(!c || !connection_line(p,c,w,n,value)) goto bad;
+        } else if(!c || !connection_line(p,c,w,n,value)) {
+            if(!strcmp(w[0],"where")) reason="not a selection such as `vz > 0 and not (x < 10 or x > 50)`";
+            if(!strcmp(w[0],"trigger")) reason="not a condition such as `max(rho, z=[0, 4]) > 3 and not min(phi) < -1`";
+            goto bad;
+        }
     }
     if(!number) goto bad;
     number=0; reason=p->connection_count ? validate(p) : "no connection";

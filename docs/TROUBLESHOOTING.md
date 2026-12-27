@@ -42,7 +42,8 @@ cotocoa: rank=2 program=analysis: receive: complete the previous message first
 | `points cannot be combined with selection, reduce or columns`・`give either points or line` | `points`・`line` と一緒に使えない項目を書いている |
 | `YAML reads 1e30 as a text` | 指数で書く数に、小数点と符号を付ける（`1.0e+30`） |
 | `stop is before start` | `stop` を `start` 以上にする。`start` の既定値は0 |
-| `trigger needs either above or below` | `trigger` の `above` と `below` は、どちらか1つだけ書く |
+| `is not a condition such as ...`・`not a selection such as ...` | 条件の文を読み取れない。[条件の書き方](EXPORT.md#条件の書き方)に合わせる。`trigger` で比べるのは `max(rho)` のような値で、`rho > 3` とは書けない |
+| `trigger must be a condition such as ...` | `trigger: {field: rho, reduce: max, above: 3}` は、`trigger: max(rho) > 3` と書く |
 | `latest requires at least two buffer_slots`・`trigger requires …` | `delivery: latest` や `trigger` の接続で `buffer_slots: 1` にしている |
 | `tasks deliver every array as it was submitted` | Taskの接続に、`delivery: latest` や取り出しの項目を書いている |
 | `a task port has one destination` | Taskの送信ポートに宛先が2つある |
@@ -193,7 +194,8 @@ runtime:
 | メッセージ | 原因と対処 |
 | --- | --- |
 | `program ... does not provide '...'; it provides ...` | 接続の `from` のポート名が、送信側が `define` した名前にない。綴りを確認する |
-| `the trigger watches '...'` を含むもの | `trigger` の `field` の名前が、送信側が `define` した格子にない |
+| `the trigger watches '...'` を含むもの | `trigger` に書いた量の名前が、送信側が `define` した格子にない |
+| `a selection with and, or, not is for rows` | 格子の `selection` に条件の文を書いている。`{z: 16}` のように、軸ごとの範囲を書く |
 | `port ... is not defined` | `define` していない名前で `wants` や `publish` を呼んだ |
 | `port ... is defined twice` | 同じ名前を2回登録した |
 | `define every port before the first wants or publish` | 最初の `wants`・`publish` の後に登録した。すべて先に登録する |

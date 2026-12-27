@@ -51,9 +51,16 @@ def far(x, vz, id):
     return x >= 1000
 
 
+EXCLUDED, INCLUDED = (40 << 48)+3, (41 << 48)+100001
+
+
+def logic(x, vz, id):
+    return (vz > 5) & ~(((x >= 2) & (x < 6.5)) | (id == EXCLUDED)) | (id == INCLUDED)
+
+
 # Exact ids of the cases that contain them.
 IDS = {'rows': lambda s: rows(s, ['id'], dtype=np.int64)[:, 0], 'sample': lambda s: rows(s, ['id'], sampled, np.int64)[:, 0],
-       'nothing': lambda s: rows(s, ['id'], far, np.int64)[:, 0]}
+       'logic': lambda s: rows(s, ['id'], logic, np.int64)[:, 0], 'nothing': lambda s: rows(s, ['id'], far, np.int64)[:, 0]}
 
 
 def interpolate(array, points):
@@ -95,16 +102,21 @@ CASES = {
              when(lambda s: s % 2 == 0, lambda s: interpolate(whole('phi', s), LINE)), ('point',)),
     'schedule': ('rho', {'every': 3, 'start': 2, 'stop': 11, 'selection': {'x': [0, 3]}},
                  when(lambda s: s in (2, 5, 8, 11), lambda s: whole('rho', s)[:4]), ('x', 'y', 'z')),
-    'trigger': ('phi', {'trigger': {'field': 'rho', 'reduce': 'max', 'above': 3}, 'selection': {'z': 0}},
+    'trigger': ('phi', {'trigger': 'max(rho) > 3', 'selection': {'z': 0}},
                 when(lambda s: s % 4 == 3, lambda s: whole('phi', s)[:, :, 0]), ('x', 'y')),
-    'trigger_self': ('rho', {'trigger': {'field': 'rho', 'reduce': 'mean', 'below': 1, 'selection': {'x': [5, 8]}}, 'every': 2},
+    'trigger_self': ('rho', {'trigger': 'mean(rho, x=[5, 8]) < 1', 'every': 2},
                      when(lambda s: s % 4 == 0, lambda s: whole('rho', s)), ('x', 'y', 'z')),
+    # Steps 3, 7 and 11 by the first condition, less 11 by the second and 3 by the third.
+    'trigger_three': ('surface', {'trigger': 'max(rho) > 3 and not (max(flags, x=[0, 8], y=6) >= 60 or min(phi, z=0) < 3001)'},
+                      when(lambda s: s == 7, lambda s: whole('surface', s)), ('x', 'y')),
     'flags': ('flags', {'selection': {'y': 1}}, lambda s: whole('flags', s)[:, 1], ('x', 'z')),
     'flag_sum': ('flags', {'reduce': 'sum'}, lambda s: np.array([whole('flags', s).sum()], float), ('value',)),
     'surface': ('surface', {}, lambda s: whole('surface', s), ('x', 'y')),
     'rows': ('particles', {}, rows, ('row', 'column')),
     'fast': ('particles', {'selection': {'vz': [5, 10]}, 'columns': ['vz', 'x'], 'every': 4},
              when(lambda s: s % 4 == 0, lambda s: rows(s, ['vz', 'x'], lambda x, vz, id: vz >= 5)), ('row', 'column')),
+    'logic': ('particles', {'selection': f'vz > 5 and not (2 <= x < 6.5 or id == {EXCLUDED}) or id == {INCLUDED}', 'columns': ['vz', 'id']},
+              lambda s: rows(s, ['vz', 'id'], logic), ('row', 'column')),
     'sample': ('particles', {'sample': 10, 'dtype': 'float32'},
                lambda s: rows(s, keep=sampled, dtype=np.float32), ('row', 'column')),
     'nothing': ('particles', {'selection': {'x': [1000, 2000]}, 'columns': ['id'], 'every': 7},
@@ -122,6 +134,6 @@ def wanted(port, step):
     for source, settings, _, _ in CASES.values():
         start, stop = settings.get('start', 0), settings.get('stop', step)
         if start <= step <= stop and (step-start) % settings.get('every', 1) == 0 and \
-                port in (source, settings.get('trigger', {}).get('field')):
+                (port == source or f'({port}' in settings.get('trigger', '')):
             return True
     return False
