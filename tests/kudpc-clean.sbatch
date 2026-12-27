@@ -21,7 +21,8 @@ export PYTHONPATH="$source_tree/python"
 MPICC=mpiicc "$python" -m pip wheel "$source_tree" "$source_tree/ctca4py" --no-deps -w "$destination/wheels"
 "$python" -m pip install --no-deps --target "$destination/site" "$destination"/wheels/*.whl
 export PYTHONPATH="$destination/site"
-unset COTOCOA_LIBRARY     # the wheel has its own
+unset COTOCOA_LIBRARY     # the wheel of cotocoa has its own, that of ctca4py has none
+export CTCA4PY_LIBRARY="$source_tree/build/libcotocoa.so"
 cd "$destination"
 srun -n 1 "$python" -c 'from pathlib import Path; import cotocoa,ctca4py; from ctca4py import CTCAWorker; from ctca4py.ctcaworker import CTCAWorker as W; assert W is CTCAWorker; assert Path(cotocoa.__file__).parent.parent.name=="site"; assert Path(ctca4py.__file__).parent.parent.name=="site"; W(); print("PASS installed wheels outside source tree")'
 cat > "$destination/coupling.yaml" <<EOF
