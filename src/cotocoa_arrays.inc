@@ -108,6 +108,28 @@
     call report(rc, error, c_null_ptr, status)
   end subroutine
 
+  !> The value that holds at this step, for the part of this rank. given: it differs from that of the last call.
+  !> time_step: the time between two steps, if values are asked for in advance.
+  subroutine input_real64_1(self, name, values, given, step, time, time_step, status)
+    class(ctca_context), intent(inout) :: self
+    character(len=*), intent(in) :: name
+    real(c_double), contiguous, target, intent(inout) :: values(:)
+    logical, intent(out) :: given
+    integer(c_int64_t), intent(in) :: step
+    real(c_double), optional, intent(in) :: time, time_step
+    type(ctca_status), optional, intent(out) :: status
+    call take_input(self, name, view_real64_1(values), given, step, time, time_step, status)
+  end subroutine
+
+  !> Answer a message that asks for a value.
+  subroutine reply_real64_1(self, values, status)
+    class(ctca_message), intent(in) :: self
+    real(c_double), target, intent(in) :: values(:)
+    type(ctca_status), optional, intent(out) :: status
+    type(c_error) :: error
+    call report(c_reply(self%handle, view_real64_1(values), error), error, c_null_ptr, status)
+  end subroutine
+
   function view_real64_2(array) result(view)
     real(c_double), target, intent(in) :: array(:, :)
     type(c_view) :: view
@@ -216,6 +238,28 @@
       end if
     end if
     call report(rc, error, c_null_ptr, status)
+  end subroutine
+
+  !> The value that holds at this step, for the part of this rank. given: it differs from that of the last call.
+  !> time_step: the time between two steps, if values are asked for in advance.
+  subroutine input_real64_2(self, name, values, given, step, time, time_step, status)
+    class(ctca_context), intent(inout) :: self
+    character(len=*), intent(in) :: name
+    real(c_double), contiguous, target, intent(inout) :: values(:, :)
+    logical, intent(out) :: given
+    integer(c_int64_t), intent(in) :: step
+    real(c_double), optional, intent(in) :: time, time_step
+    type(ctca_status), optional, intent(out) :: status
+    call take_input(self, name, view_real64_2(values), given, step, time, time_step, status)
+  end subroutine
+
+  !> Answer a message that asks for a value.
+  subroutine reply_real64_2(self, values, status)
+    class(ctca_message), intent(in) :: self
+    real(c_double), target, intent(in) :: values(:, :)
+    type(ctca_status), optional, intent(out) :: status
+    type(c_error) :: error
+    call report(c_reply(self%handle, view_real64_2(values), error), error, c_null_ptr, status)
   end subroutine
 
   function view_real64_3(array) result(view)
@@ -330,6 +374,28 @@
     call report(rc, error, c_null_ptr, status)
   end subroutine
 
+  !> The value that holds at this step, for the part of this rank. given: it differs from that of the last call.
+  !> time_step: the time between two steps, if values are asked for in advance.
+  subroutine input_real64_3(self, name, values, given, step, time, time_step, status)
+    class(ctca_context), intent(inout) :: self
+    character(len=*), intent(in) :: name
+    real(c_double), contiguous, target, intent(inout) :: values(:, :, :)
+    logical, intent(out) :: given
+    integer(c_int64_t), intent(in) :: step
+    real(c_double), optional, intent(in) :: time, time_step
+    type(ctca_status), optional, intent(out) :: status
+    call take_input(self, name, view_real64_3(values), given, step, time, time_step, status)
+  end subroutine
+
+  !> Answer a message that asks for a value.
+  subroutine reply_real64_3(self, values, status)
+    class(ctca_message), intent(in) :: self
+    real(c_double), target, intent(in) :: values(:, :, :)
+    type(ctca_status), optional, intent(out) :: status
+    type(c_error) :: error
+    call report(c_reply(self%handle, view_real64_3(values), error), error, c_null_ptr, status)
+  end subroutine
+
   function view_real32_1(array) result(view)
     real(c_float), target, intent(in) :: array(:)
     type(c_view) :: view
@@ -436,6 +502,28 @@
       end if
     end if
     call report(rc, error, c_null_ptr, status)
+  end subroutine
+
+  !> The value that holds at this step, for the part of this rank. given: it differs from that of the last call.
+  !> time_step: the time between two steps, if values are asked for in advance.
+  subroutine input_real32_1(self, name, values, given, step, time, time_step, status)
+    class(ctca_context), intent(inout) :: self
+    character(len=*), intent(in) :: name
+    real(c_float), contiguous, target, intent(inout) :: values(:)
+    logical, intent(out) :: given
+    integer(c_int64_t), intent(in) :: step
+    real(c_double), optional, intent(in) :: time, time_step
+    type(ctca_status), optional, intent(out) :: status
+    call take_input(self, name, view_real32_1(values), given, step, time, time_step, status)
+  end subroutine
+
+  !> Answer a message that asks for a value.
+  subroutine reply_real32_1(self, values, status)
+    class(ctca_message), intent(in) :: self
+    real(c_float), target, intent(in) :: values(:)
+    type(ctca_status), optional, intent(out) :: status
+    type(c_error) :: error
+    call report(c_reply(self%handle, view_real32_1(values), error), error, c_null_ptr, status)
   end subroutine
 
   function view_real32_2(array) result(view)
@@ -548,6 +636,28 @@
     call report(rc, error, c_null_ptr, status)
   end subroutine
 
+  !> The value that holds at this step, for the part of this rank. given: it differs from that of the last call.
+  !> time_step: the time between two steps, if values are asked for in advance.
+  subroutine input_real32_2(self, name, values, given, step, time, time_step, status)
+    class(ctca_context), intent(inout) :: self
+    character(len=*), intent(in) :: name
+    real(c_float), contiguous, target, intent(inout) :: values(:, :)
+    logical, intent(out) :: given
+    integer(c_int64_t), intent(in) :: step
+    real(c_double), optional, intent(in) :: time, time_step
+    type(ctca_status), optional, intent(out) :: status
+    call take_input(self, name, view_real32_2(values), given, step, time, time_step, status)
+  end subroutine
+
+  !> Answer a message that asks for a value.
+  subroutine reply_real32_2(self, values, status)
+    class(ctca_message), intent(in) :: self
+    real(c_float), target, intent(in) :: values(:, :)
+    type(ctca_status), optional, intent(out) :: status
+    type(c_error) :: error
+    call report(c_reply(self%handle, view_real32_2(values), error), error, c_null_ptr, status)
+  end subroutine
+
   function view_real32_3(array) result(view)
     real(c_float), target, intent(in) :: array(:, :, :)
     type(c_view) :: view
@@ -658,6 +768,28 @@
       end if
     end if
     call report(rc, error, c_null_ptr, status)
+  end subroutine
+
+  !> The value that holds at this step, for the part of this rank. given: it differs from that of the last call.
+  !> time_step: the time between two steps, if values are asked for in advance.
+  subroutine input_real32_3(self, name, values, given, step, time, time_step, status)
+    class(ctca_context), intent(inout) :: self
+    character(len=*), intent(in) :: name
+    real(c_float), contiguous, target, intent(inout) :: values(:, :, :)
+    logical, intent(out) :: given
+    integer(c_int64_t), intent(in) :: step
+    real(c_double), optional, intent(in) :: time, time_step
+    type(ctca_status), optional, intent(out) :: status
+    call take_input(self, name, view_real32_3(values), given, step, time, time_step, status)
+  end subroutine
+
+  !> Answer a message that asks for a value.
+  subroutine reply_real32_3(self, values, status)
+    class(ctca_message), intent(in) :: self
+    real(c_float), target, intent(in) :: values(:, :, :)
+    type(ctca_status), optional, intent(out) :: status
+    type(c_error) :: error
+    call report(c_reply(self%handle, view_real32_3(values), error), error, c_null_ptr, status)
   end subroutine
 
   function view_int32_1(array) result(view)

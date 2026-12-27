@@ -9,7 +9,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define PROTOCOL 4
+#define PROTOCOL 5
 _Static_assert(sizeof(int)==4 && sizeof(float)==4 && sizeof(double)==8,
                "CoToCoA requires 32-bit int/float and 64-bit double");
 
@@ -260,7 +260,7 @@ int cotocoa_open(const char *name,const char *plan,cotocoa_context **out,cotocoa
         ctco_connection *c=&p->connections[i]; ctco_route *r=&ctx->routes[i]; r->fd=-1;
         if(ctx->role==CTCO_PRODUCER && c->producer==ctx->program) {
             if(!(r->slots=calloc((size_t)c->slots,sizeof(ctco_slot)))) ctco_fatal(ctx,"cannot allocate slots");
-            if(memchr(ctx->near[c->consumer],1,(size_t)groups_of(&p->programs[c->consumer]))) r->fd=ctco_shared_file("cotocoa-slots",c->slots);
+            if(c->kind!=CTCO_INPUT && memchr(ctx->near[c->consumer],1,(size_t)groups_of(&p->programs[c->consumer]))) r->fd=ctco_shared_file("cotocoa-slots",c->slots);
             for(int s=0;s<c->slots;++s) r->slots[s].requests[0]=r->slots[s].requests[1]=MPI_REQUEST_NULL;
         } else if(ctx->role==CTCO_CONSUMER && c->consumer==ctx->program) {
             size_t sources=(size_t)p->programs[c->producer].ranks;
@@ -349,11 +349,21 @@ static void collect_done(cotocoa_context *ctx)
         int there=0; MPI_Status status; ctco_done d;
         MPI_Iprobe(MPI_ANY_SOURCE,TAG_DONE,ctx->data_comm,&there,&status);
         if(!there) return;
-        MPI_Recv(&d,(int)sizeof(d),MPI_BYTE,status.MPI_SOURCE,TAG_DONE,ctx->data_comm,MPI_STATUS_IGNORE);
-        ctco_slot *s=&ctx->routes[d.connection].slots[d.slot];
-        if(s->state!=SLOT_SENT || s->notice.sequence!=d.sequence) ctco_fatal(ctx,"unexpected answer on connection %d",(int)d.connection);
+        int bytes; MPI_Get_count(&status,MPI_BYTE,&bytes);
+        if((size_t)bytes>ctx->spare_bytes) {
+            free(ctx->spare); ctx->spare_bytes=(size_t)bytes;
+            if(!(ctx->spare=malloc((size_t)bytes))) ctco_fatal(ctx,"cannot allocate a value of %d bytes",bytes);
+        }
+        MPI_Recv(ctx->spare,bytes,MPI_BYTE,status.MPI_SOURCE,TAG_DONE,ctx->data_comm,MPI_STATUS_IGNORE);
+        memcpy(&d,ctx->spare,sizeof(d));
+        ctco_slot *s=&ctx->routes[d.connection].slots[d.slot]; ctco_connection *c=&ctx->plan.connections[d.connection];
+        if(s->state!=SLOT_SENT || s->notice.sequence!=d.sequence) ctco_fatal(ctx,"%s was answered twice",c->name);
         s->state=SLOT_DONE;
-        ctco_connection *c=&ctx->plan.connections[d.connection];
+        if(c->kind==CTCO_INPUT) {       /* the value stays with the slot, which gives its old memory for the next one */
+            char *old=s->buffer; size_t capacity=s->capacity;
+            s->buffer=ctx->spare; s->capacity=ctx->spare_bytes; ctx->spare=old; ctx->spare_bytes=capacity;
+            s->view.shape[0]=bytes-(int)sizeof(d);
+        }
         if(c->kind==CTCO_TASK) ctx->busy[c->consumer][s->group]=0;
     }
 }
@@ -627,7 +637,7 @@ static int receive_impl(cotocoa_context *ctx,const char *name,int kind,cotocoa_m
         if(there) {
             MPI_Recv(&n,(int)sizeof(n),MPI_BYTE,status.MPI_SOURCE,TAG_NOTICE,ctx->data_comm,MPI_STATUS_IGNORE);
             if(n.connection<0) --ctx->byes;
-            else if(n.form==COTOCOA_ARRAY) break;
+            else if(n.form==COTOCOA_ARRAY && ctx->plan.connections[n.connection].kind!=CTCO_INPUT) break;
             else ctco_expect_frame(ctx,&n);
         }
         if(ctco_next_frame(ctx,&frame,&there)) { n=frame.notice; break; }
@@ -662,7 +672,8 @@ static int receive_impl(cotocoa_context *ctx,const char *name,int kind,cotocoa_m
     memcpy(m->source_port,c->source_port,64);
     static const char *const reductions[]={"","min","max","sum","mean"};
     strcpy(m->reduce,reductions[c->extract.reduce]);
-    if(n.form==COTOCOA_ARRAY) {
+    if(c->kind==CTCO_INPUT) ctco_receive_question(ctx,&n,message);
+    else if(n.form==COTOCOA_ARRAY) {
         message->data=malloc((size_t)n.elements*ctco_itemsize(n.dtype));
         if(!message->data) ctco_fatal(ctx,"cannot allocate %lld elements for %s",(long long)n.elements,c->name);
         if(ctx->rank==0 && n.fd>=0) {
@@ -681,11 +692,12 @@ static int receive_impl(cotocoa_context *ctx,const char *name,int kind,cotocoa_m
     ++ctx->received; ctco_status(ctx,"processing",NULL,0);
     return COTOCOA_OK;
 }
-const char *cotocoa_incoming(const cotocoa_context *ctx,int index,int *buffer_slots,int64_t *start,int64_t *stop,int64_t *every)
+const char *cotocoa_incoming(const cotocoa_context *ctx,int index,int *kind,int *buffer_slots,int64_t *start,int64_t *stop,int64_t *every)
 {
     if(ctx) for(int k=0;k<ctx->plan.connection_count;++k) {
         const ctco_connection *c=&ctx->plan.connections[k];
         if(c->consumer!=ctx->program || index--) continue;
+        if(kind) *kind=c->kind;
         if(buffer_slots) *buffer_slots=c->slots;
         if(start) *start=c->extract.given ? c->extract.start : INT64_MIN;
         if(stop) *stop=c->extract.stop;
@@ -719,8 +731,10 @@ int cotocoa_complete(cotocoa_message *m,cotocoa_error *e)
     if(!m) return ctco_fail(e,COTOCOA_INVALID,"complete requires a message");
     if(m->completed) return ctco_fail(e,COTOCOA_STATE,"message already completed");
     cotocoa_context *ctx=m->context;
+    /* With receive_alone, another process may give the value, and later. */
+    if(m->question && !m->replied && !ctx->alone && ctx->rank==0) return ctco_fail(e,COTOCOA_STATE,"complete: %s asks for a value; reply first",m->metadata.port);
     if(ctx->listeners>1) MPI_Barrier(ctx->comm);
-    if(ctx->rank==0 && !m->answered) ctco_answer(ctx,&m->notice);
+    if(ctx->rank==0 && !m->answered && !m->question) ctco_answer(ctx,&m->notice);
     ++ctx->completed; ctco_status(ctx,"completed",NULL,0);
     ctx->active=NULL; m->context=NULL; m->completed=1; return COTOCOA_OK;
 }
@@ -728,7 +742,7 @@ void cotocoa_message_release(cotocoa_message *m)
 {
     if(!m) return;
     if(!m->completed) ctco_fatal(m->context,"cannot release an incomplete message");
-    ctco_origin_release(m->origin); free(m->data); free(m->ids); free(m);
+    ctco_origin_release(m->origin); free(m->question); free(m->data); free(m->ids); free(m);
 }
 
 /* ---- close ------------------------------------------------------------------ */
@@ -740,7 +754,7 @@ int cotocoa_close(cotocoa_context *ctx,cotocoa_error *e)
     if(ctx->role!=CTCO_PRODUCER && (!ctx->ended || ctx->active))
         ctco_fatal(ctx,"a receiving program must receive to the end of the stream before close");
     if(ctx->role==CTCO_PRODUCER) {
-        ctco_exports_finish(ctx); cotocoa_flush(ctx,e); ctco_exports_check_unused(ctx);
+        ctco_exports_finish(ctx); cotocoa_flush(ctx,e); ctco_exports_check_unused(ctx); ctco_inputs_check_unused(ctx);
         MPI_Barrier(ctx->agree_comm);   /* everything this program sent has been consumed */
         ctco_notice bye={.connection=-1};
         for(int i=0;i<p->program_count && ctx->rank==0;++i) for(int k=0;k<p->connection_count;++k)
@@ -750,11 +764,12 @@ int cotocoa_close(cotocoa_context *ctx,cotocoa_error *e)
                 break;
             }
     }
+    ctco_replies_finish(ctx);
     MPI_Comm_free(&ctx->comm); MPI_Comm_free(&ctx->agree_comm); MPI_Comm_free(&ctx->data_comm);
     ctco_status(ctx,"closed",NULL,1); ctco_status_end(ctx,10);
     guard_context=NULL; ctco_tell_launcher('c');
     for(cotocoa_ticket *t=ctx->tickets;t;) { cotocoa_ticket *next=t->next; t->completed=1; t->context=NULL; t->next=NULL; t=next; }
-    ctco_exports_free(ctx);
+    ctco_exports_free(ctx); ctco_inputs_free(ctx); free(ctx->spare);
     for(int i=0;i<COTOCOA_MAX_PROGRAMS;++i) { free(ctx->busy[i]); free(ctx->near[i]); }
     for(int i=0;i<p->connection_count;++i) {
         ctco_route *r=&ctx->routes[i];

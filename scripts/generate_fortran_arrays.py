@@ -84,6 +84,34 @@ def publish(suffix, declaration, rank):
 """
 
 
+def values(suffix, declaration, rank):
+    """What a program takes from another one, and gives to it."""
+    dims = ', '.join(':'*rank)
+    return f"""
+  !> The value that holds at this step, for the part of this rank. given: it differs from that of the last call.
+  !> time_step: the time between two steps, if values are asked for in advance.
+  subroutine input_{suffix}_{rank}(self, name, values, given, step, time, time_step, status)
+    class(ctca_context), intent(inout) :: self
+    character(len=*), intent(in) :: name
+    {declaration}, contiguous, target, intent(inout) :: values({dims})
+    logical, intent(out) :: given
+    integer(c_int64_t), intent(in) :: step
+    real(c_double), optional, intent(in) :: time, time_step
+    type(ctca_status), optional, intent(out) :: status
+    call take_input(self, name, view_{suffix}_{rank}(values), given, step, time, time_step, status)
+  end subroutine
+
+  !> Answer a message that asks for a value.
+  subroutine reply_{suffix}_{rank}(self, values, status)
+    class(ctca_message), intent(in) :: self
+    {declaration}, target, intent(in) :: values({dims})
+    type(ctca_status), optional, intent(out) :: status
+    type(c_error) :: error
+    call report(c_reply(self%handle, view_{suffix}_{rank}(values), error), error, c_null_ptr, status)
+  end subroutine
+"""
+
+
 def copy(suffix, declaration, dtype, rank):
     dims = ', '.join(':'*rank)
     return f"""
@@ -134,6 +162,8 @@ def generate():
                 parts.append(ticketed(operation, suffix, declaration, rank))
             parts.append(publish(suffix, declaration, rank))
             parts.append(copy(suffix, declaration, dtype, rank))
+            if suffix != 'int32':
+                parts.append(values(suffix, declaration, rank))
     for suffix, declaration, dtype in (*TYPES, ("int64", "integer(c_int64_t)", 4)):
         parts.append(column(suffix, declaration, dtype))
     return ''.join(parts)

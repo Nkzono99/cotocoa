@@ -21,6 +21,7 @@ REMOVED = {
     'distribution': 'every rank sends its own array',
 }
 MAX_POINTS = 65536
+MAX_AHEAD = 4000
 
 
 def _read_yaml(path):
@@ -262,6 +263,9 @@ class Plan:
             lines += [f'connection {c["name"]}', 'from '+c['from'].replace('.', ' '), 'to '+c['to'].replace('.', ' ')]
             if c['kind'] == 'task':
                 lines.append('task')
+            if c['kind'] == 'input':
+                lines += ['input', f'every {c["every"]}', f'ahead {c["ahead"]}']
+                continue
             if c['delivery'] == 'latest':
                 lines.append('latest')
             lines.append(f'slots {c["buffer_slots"]}')
@@ -292,12 +296,24 @@ def _programs(raw):
     return programs
 
 
+def _sender(connection):
+    """The program that sends first. An input goes the other way: the program that uses the value asks for it."""
+    return connection['to' if connection['kind'] == 'input' else 'from'].split('.')[0]
+
+
+def _receiver(connection):
+    return connection['from' if connection['kind'] == 'input' else 'to'].split('.')[0]
+
+
 def _connection(entry, programs, taken):
     for key, reason in REMOVED.items():
         if isinstance(entry, dict) and key in entry:
             raise ConfigError(f'connection.{key} no longer exists: {reason}; remove it')
-    _keys(entry, {'name', 'from', 'to', 'kind', 'delivery', 'buffer_slots', 'axes', 'units', 'time_unit'} | EXTRACTION,
-          {'from', 'to'}, 'connection')
+    if isinstance(entry, dict) and entry.get('kind') == 'input':
+        _keys(entry, {'name', 'from', 'to', 'kind', 'every', 'ahead'}, {'from', 'to'}, 'connection of kind input')
+    else:
+        _keys(entry, {'name', 'from', 'to', 'kind', 'delivery', 'buffer_slots', 'axes', 'units', 'time_unit'} | EXTRACTION,
+              {'from', 'to'}, 'connection')
     c = dict(entry)
     ends = []
     for key in ('from', 'to'):
@@ -316,7 +332,11 @@ def _connection(entry, programs, taken):
         c['name'] = next(n for n in (base, *(f'{base}_{i}' for i in range(2, 1000))) if n not in taken)
     if _name(c['name'], 'connection.name') in taken:
         raise ConfigError(f'duplicate connection name: {c["name"]}')
-    c['kind'] = _choice(c.get('kind', 'stream'), 'kind', ('stream', 'task'))
+    c['kind'] = _choice(c.get('kind', 'stream'), 'kind', ('stream', 'task', 'input'))
+    if c['kind'] == 'input':
+        c['every'] = _integer(c.get('every', 1), 'every')
+        c['ahead'] = _integer(c.get('ahead', 0), 'ahead', 0, MAX_AHEAD)
+        return c
     c['delivery'] = _choice(c.get('delivery', 'all'), 'delivery', ('all', 'latest'))
     c['buffer_slots'] = _integer(c.get('buffer_slots', 2), 'buffer_slots', high=4094)
     if 'axes' in c:
@@ -351,19 +371,22 @@ def parse_config(data, *, path=None):
     connections = []
     for entry in raw:
         connections.append(_connection(entry, programs, {c['name'] for c in connections}))
-    first = {c['from'].split('.')[0] for c in connections}
-    second = {c['to'].split('.')[0] for c in connections}
+    first, second = set(map(_sender, connections)), set(map(_receiver, connections))
     if first & second:
-        raise ConfigError(f'a program cannot both send and receive: {sorted(first & second)}')
+        raise ConfigError(f'a program cannot both send and receive: {sorted(first & second)}'+(
+            '. The one that takes an input counts as sending, and the one that gives it as receiving'
+            if any(c['kind'] == 'input' for c in connections) else ''))
     if first | second != set(programs):
         raise ConfigError(f'programs without a connection: {sorted(set(programs)-first-second)}')
     ports = [c['from'] for c in connections]
     for c in connections:
         if c['kind'] == 'task' and ports.count(c['from']) > 1:
             raise ConfigError(f'{c["from"]}: a task port has one destination')
+        if c['kind'] == 'input' and sum(o['kind'] == 'input' and o['to'] == c['to'] for o in connections) > 1:
+            raise ConfigError(f'{c["to"]}: an input has one source')
     for name, p in programs.items():
         if p['group_size'] and p['group_size'] != p['ranks'] and (
-                name in first or any(c['to'].split('.')[0] == name and c['kind'] != 'task' for c in connections)):
+                name in first or any(_receiver(c) == name and c['kind'] != 'task' for c in connections)):
             raise ConfigError(f'{name}: several groups are for programs that only receive tasks')
     producers = tuple(n for n in programs if n in first)
     consumers = tuple(n for n in programs if n in second)

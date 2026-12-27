@@ -46,12 +46,29 @@ def on(*sources):
     return mark
 
 
+class _Input(str):
+    """The port of an input, for the handler that gives its value."""
+
+
+def provide(port):
+    """Mark a method of a registered class: it returns the value of an input. It gets a message without
+    data, which says for which `step` and `time` the value is, and which `shape` it has."""
+    if not isinstance(port, str) or not port:
+        raise TypeError('provide needs the name of an input, such as provide("e0")')
+
+    def mark(method):
+        function = getattr(method, "__func__", method)
+        function._cotocoa_on = [(_Input(port),), *getattr(function, "_cotocoa_on", [])]
+        return method
+    return mark
+
+
 class _Join:
-    """Frames of several ports that belong to the same step. `incoming`: port, buffer_slots and steps of the connections."""
+    """Frames of several ports that belong to the same step. `incoming`: port, kind, buffer_slots and steps of the connections."""
     def __init__(self, ports, incoming=()):
         self.ports, self.steps, self.last, self.source, self.given_up = ports, {}, {}, None, None
-        self.wait = max(_WAIT, 2+sum(slots for port, slots, _ in incoming if port in ports))
-        self.due = [due for p in ports if (due := [steps for port, _, steps in incoming if port == p])]
+        self.wait = max(_WAIT, 2+sum(slots for port, _, slots, _ in incoming if port in ports))
+        self.due = [due for p in ports if (due := [steps for port, *_, steps in incoming if port == p])]
 
     def add(self, message):
         """All frames of the step of this one, once they are there."""
@@ -89,7 +106,7 @@ class App:
     def __init__(self, name, *, config=None, frame=None, queue=2):
         self.name, self._context = name, Context(name, config=config)
         self._frame, self._queue = frame or (lambda message: message), queue
-        self._functions, self._classes = {}, []
+        self._functions, self._classes, self._provided = {}, [], []
         if queue < 1:
             raise ValueError("queue must be at least 1")
 
@@ -106,6 +123,16 @@ class App:
                 raise ValueError(f"{_name(function)} is registered twice")
             self._functions[function] = ports
             return function
+        return register
+
+    def provide(self, port):
+        """Register a function that returns the value of an input, or mark a method like `cotocoa.provide`.
+        A method has seen what the simulation sent before it asked. Several processes may call a function at a time."""
+        mark = provide(port)
+
+        def register(function):
+            self._provided.append(function)
+            return mark(function)
         return register
 
     def register(self, cls, *args, **kwargs):
@@ -131,13 +158,36 @@ class App:
                     raise ValueError(f"{cls.__name__}.{name} waits for {_name(sources[0])}, which is not registered with each")
                 found.append((name, sources))
         if not found:
-            raise ValueError(f"{cls.__name__} has no method marked with on")
+            raise ValueError(f"{cls.__name__} has no method marked with on or provide")
         return found
+
+    def _take_providers(self):
+        """What was marked with provide and is not a method of a registered class is a function."""
+        classes = [c for cls, *_ in self._classes for c in cls.__mro__]
+        methods = {id(getattr(f, "__func__", f)) for c in classes for f in vars(c).values()}
+        for function in self._provided:
+            owner = getattr(function, "__qualname__", "").rpartition(".")[0]
+            if id(getattr(function, "__func__", function)) in methods or owner in [c.__qualname__ for c in classes]:
+                continue
+            if owner and not owner.endswith("<locals>"):
+                raise RuntimeError(f"program {self.name}: {owner} provides a value, but is not registered")
+            if function in self._functions:
+                raise ValueError(f"{_name(function)} is registered twice")
+            self._functions[function] = function._cotocoa_on[0]
+        self._provided = []
 
     def _check(self, context):
         connected = set(context.ports())
-        handled = {port for ports in self._functions.values() for port in ports}
-        handled |= {s for *_, methods in self._classes for _, sources in methods for s in sources if isinstance(s, str)}
+        ports = [port for ports in self._functions.values() for port in ports]
+        ports += [s for *_, methods in self._classes for _, sources in methods for s in sources if isinstance(s, str)]
+        handled = set(ports)
+        inputs = {port for port, kind, *_ in context._incoming() if kind == "input"}
+        for port in ports:
+            if port in connected and isinstance(port, _Input) != (port in inputs):
+                raise RuntimeError(f"program {self.name}: "+(f"{port} is an input, whose value comes from a function or method marked with provide"
+                                   if port in inputs else f"{port} is no input: use each or on for what the simulation sends"))
+            if port in inputs and ports.count(port) > 1:
+                raise RuntimeError(f"program {self.name}: several functions or methods provide {port}")
         for ports, text in ((handled-connected, "nothing is connected to"), (connected-handled, "no function or method takes")):
             if ports:
                 raise RuntimeError(f"program {self.name}: {text} {', '.join(sorted(ports))}")
@@ -153,11 +203,12 @@ class App:
     def run(self):
         """Handle everything that comes. Returns on one process only, with what `finish` of each
         registered object returned; the other processes end here."""
+        self._take_providers()
         with self._context as context:
             self._check(context)
             context._call("receive_alone")
             rank = context.comm.Get_rank()
-            results = _Master(self, context).run() if rank == 0 else _Worker(self, context.comm).run()
+            results = _Master(self, context).run() if rank == 0 else _Worker(self, context).run()
         if rank:
             sys.exit()
         return results
@@ -170,8 +221,9 @@ def _packed(value):
 
 class _Process:
     """The objects of one process, and how it calls handlers."""
-    def __init__(self, app, rank, ranks, send):
-        self.app, self.rank, self.send = app, rank, send
+    def __init__(self, app, context, send):
+        rank, ranks = context.comm.Get_rank(), context.comm.Get_size()
+        self.app, self.context, self.rank, self.send = app, context, rank, send
         self.functions = list(app._functions)
         workers = range(1, ranks) if ranks > 1 else [0]
         self.homes = [workers[k % len(workers)] for k in range(len(app._classes))]
@@ -198,7 +250,7 @@ class _Process:
             self.done(None)
 
     def work(self, f, number, step, messages):
-        value = self.functions[f](*map(self.app._frame, messages))
+        value = self.call(self.functions[f], messages)
         if self.readers[f]:
             value = _packed(value)
             for home in {self.homes[k] for k, _ in self.readers[f]}:
@@ -206,6 +258,12 @@ class _Process:
                     self.take(f, number, value)
                 else:
                     self.send(("result", f, number, pickle.PickleBuffer(value)), home, _WORK)
+
+    def call(self, handler, messages):
+        value = handler(*map(self.app._frame, messages))
+        if messages[0].kind == "input":
+            self.context.reply(messages[0], value)
+        return value
 
     def take(self, f, number, value):
         """The result of a function for the objects here."""
@@ -225,7 +283,7 @@ class _Process:
             method = getattr(self.objects[k], self.app._classes[k][3][m][0])
             if f is None:
                 calls.popleft()
-                method(*map(self.app._frame, messages))
+                self.call(method, messages)
             else:
                 result = self.results.get((f, number))
                 if result is None:
@@ -265,9 +323,9 @@ class _Mail:
 
 
 class _Worker:
-    def __init__(self, app, comm):
-        self.mail = _Mail(comm)
-        self.process = _Process(app, comm.Get_rank(), comm.Get_size(), self.mail.send)
+    def __init__(self, app, context):
+        self.mail = _Mail(context.comm)
+        self.process = _Process(app, context, self.mail.send)
 
     def run(self):
         process, mail, ended = self.process, self.mail, False
@@ -290,7 +348,7 @@ class _Master:
         self.app, self.context = app, context
         self.ranks = context.comm.Get_size()
         self.mail = _Mail(context.comm) if self.ranks > 1 else None
-        self.process = _Process(app, 0, self.ranks, None)
+        self.process = _Process(app, context, None)
         incoming = context._incoming()
         self.functions = [_Join(ports, incoming) for ports in app._functions.values()]
         self.methods = [(k, m, _Join(sources, incoming)) for k, (*_, methods) in enumerate(app._classes)

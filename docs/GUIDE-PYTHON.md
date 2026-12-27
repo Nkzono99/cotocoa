@@ -274,14 +274,17 @@ ctx.send("samples", field, step=10)
 | `ctx.publish(port, array, *, step, time=None, offset=None)` | 登録した量を渡す |
 | `ctx.define_rows(port, columns, *, id=None, time_unit="")` | 行の表を登録する |
 | `ctx.publish_rows(port, columns, *, step, time=None)` | 行の表を渡す。`columns` は、列の名前から1次元配列への辞書 |
+| `ctx.define_input(port, global_shape, *, offset, shape, dtype, axes, units, time_unit)` | [受け手からもらう値](INPUTS.md)を登録する |
+| `ctx.input(port, *, step, time=None, time_step=0.0)` | このステップの値。与えるプログラムが無ければ `None` |
 | `ctx.send(name, array, *, step, time=None, offset=None, global_shape=None)` | 各プロセスの配列を送る |
 | `ctx.borrow(name, array, *, step=0, time=None, offset=None, global_shape=None)` | [コピーせずに送り](BORROW.md)、Ticketを返す |
 | `ctx.submit(name, array, *, step=0, time=None, offset=None, global_shape=None, borrow=False)` | [Task](TASKS.md)を依頼し、Ticketを返す |
 | `ctx.flush()` | 渡したものがすべて完了するまで待つ |
 | `message.complete()` | 完了を通知する（`with message:` を使えば不要） |
+| `message.reply(values)` | `kind` が `"input"` のメッセージに、[求められた値](INPUTS.md)を答える |
 | `message.column(name)` | 行の表の1つの列。識別列は `int64` |
 | `ticket.test()`・`ticket.wait()`・`ticket.release()` | 完了したか調べる・完了を待つ・控えを手放す |
-| `App`・`on` | [受け手を1つのプロセスのように書く](APP.md) |
+| `App`・`on`・`provide` | [受け手を1つのプロセスのように書く](APP.md) |
 | `Assembler`・`Frame` | [分割された配列をまとめる](ASSEMBLY.md) |
 
 ## 次に読むもの

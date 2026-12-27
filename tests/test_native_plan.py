@@ -14,6 +14,7 @@ checker = Path(__file__).resolve().parents[1]/'build/tests/plancheck'
 pytestmark = pytest.mark.skipif(not checker.exists(), reason='build native plancheck first')
 PLAN = load_config({'programs': {'sim': {'ranks': 2}, 'viewer': {}}, 'connections': export_cases.connections()}).text()
 SMALL = 'COTOCOA_PLAN 1\nprogram a\nprogram b 4 2\nconnection c\nfrom a x\nto b x\n'
+INPUT = 'COTOCOA_PLAN 1\nprogram a\nprogram b\nconnection c\nfrom a x\nto b y\ninput\nevery 3\nahead 7\n'
 
 
 def check(tmp_path, text):
@@ -27,6 +28,7 @@ def test_every_extraction_is_read(tmp_path):
     assert result.returncode == 0, result.stderr
     assert f'connections={len(export_cases.CASES)}' in result.stdout
     assert check(tmp_path, SMALL+'task\nslots 3\n').returncode == 0
+    assert check(tmp_path, INPUT+'connection d\nfrom b phi\nto a phi\n').returncode == 0
 
 
 @pytest.mark.parametrize('text,reason', [
@@ -43,6 +45,9 @@ def test_every_extraction_is_read(tmp_path):
     (SMALL.replace('4 2', '')+'columns a b\ncolumns a b\n', 'invalid line'),
     (SMALL.replace('4 2', '')+'start 5\nstop 4\n', 'stop is before start'),
     (SMALL.replace('4 2', '')+'where x > 1\nwhere x > 1\n', 'given twice'), (SMALL.replace('4 2', '')+'  where  x > 1\n  trigger max(x) > 1\npoint 1\n', 'points cannot be combined'), (SMALL.replace('4 2', '')+'point 1\nwhere x > 1\n', 'points cannot be combined'),
+    (SMALL+'ahead 1\n', 'ahead is for an input'), (INPUT+'start 1\n', 'no option but every and ahead'), (INPUT+'latest\n', 'no option but every and ahead'),
+    (INPUT+'ahead 4001\n', 'invalid line'), (INPUT+'connection d\nfrom a z\nto b y\ninput\n', 'an input has one source'),
+    (INPUT+'connection d\nfrom a z\nto b z\n', 'cannot both send and receive'),
     ('x'*5000, 'line too long'),
 ])
 def test_errors_are_explained(tmp_path, text, reason):

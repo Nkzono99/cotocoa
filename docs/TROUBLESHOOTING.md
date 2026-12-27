@@ -237,11 +237,33 @@ runtime:
 | `receive requires the Context of a receiving program` | 送信側のプログラムで受信しようとした |
 | `copy_to: destination type or rank differs from the message` | （Fortran）`copy_to` に渡した配列の型か次元数が、届いた配列と違う。`selection` で断面にすると次元が1つ減る |
 
+### input
+
+[受け手の値を計算に入れる](INPUTS.md)接続（`kind: input`）のメッセージです。
+
+| メッセージ | 原因と対処 |
+| --- | --- |
+| `program ... does not take '...'; it takes ...` | 接続の `to` のポート名が、値を使う側が `define_input` した名前にない |
+| `define_input ...: it is already defined` | 同じ名前を2回登録した |
+| `define_input ...: a part is not inside the array` | `offset` と `shape` が、登録した全体の形からはみ出している。`offset` は0始まり |
+| `define_input ...: the ranks define different arrays` | 全体の形か型が、プロセスによって違う。違ってよいのは、要る部分（`offset`・`shape`）だけ |
+| `input ...: the values need a float64 array of (...) without gaps` | `input` に渡した配列の型か形が、登録した部分と違う。または、とびとびの部分配列を渡した |
+| `input ...: step N does not come after step M` | 前の呼び出しと同じか、小さいステップで呼んだ |
+| `... asks for a value; reply first` | 値を求めるメッセージに、`reply` で答えずに `complete` を呼んだ |
+| `reply ...: step N was answered before` | 同じメッセージに2回答えた |
+| `reply ...: an array of (...) is wanted, not of (...)`・`the value for ... needs the shape ..., not ...` | 答えた配列の形が、求められている形と違う。`message.shape` に合わせる |
+| `the value for ... is not finite`・`must be numbers, not ...` | （Python）答えに `NaN` や無限大がある、または `return` を忘れて `None` になっている |
+| `warning: connection ...: program ... has never asked for '...'` | 登録はしたが、`input` を一度も呼ばずに終わった |
+
 ### App
 
 | メッセージ | 原因と対処 |
 | --- | --- |
 | `nothing is connected to ...` | `app.each` や `app.on` に書いたポート名が、設定の `to` にない |
+| `... is an input, whose value comes from a function or method marked with provide` | 値を求める接続のポートを、`each` か `on` で受け取ろうとした。`provide` にする |
+| `... is no input: use each or on for what the simulation sends` | データが届くポートに `provide` を付けた。`each` か `on` にするか、接続に `kind: input` を書く |
+| `several functions or methods provide ...` | 1つの値を、2つ以上の関数やメソッドが答えようとしている |
+| `... provides a value, but is not registered` | `provide` を付けたメソッドのクラスを、`app.register` で登録していない |
 | `no function or method takes ...` | 設定で届くことになっているポートを、どの関数もメソッドも受け取らない。受け取るものを登録するか、接続を消す |
 | `... waits for ..., which is not registered with each` | `app.on(関数)` の関数に `@app.each(...)` が付いていない |
 | `... on needs parentheses with what the method takes` | `@app.on` の後ろに `("ポート名")` がない |

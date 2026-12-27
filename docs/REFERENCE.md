@@ -43,6 +43,8 @@ Fortranの型名と手続き名は `ctca_` で始まりますが、従来APIの 
 | [コピーせずに送る](BORROW.md) | `ctx%borrow` | `cotocoa_borrow` | `ctx.borrow` |
 | [Task](TASKS.md)を依頼する | `ctx%submit` | `cotocoa_submit` | `ctx.submit` |
 | コピーせずに依頼する | `ctx%submit_borrow` | `cotocoa_submit_borrow` | `ctx.submit(..., borrow=True)` |
+| [受け手から値をもらう](INPUTS.md)準備 | `ctx%define_input` | `cotocoa_define_input` | `ctx.define_input` |
+| 値をもらう | `ctx%input` | `cotocoa_input` | `ctx.input` |
 | 渡したものの完了を待つ | `ctx%flush()` | `cotocoa_flush` | `ctx.flush()` |
 | 配列の表し方 | 配列をそのまま渡す | `cotocoa_view_f64`・`cotocoa_view_f32`・`cotocoa_view_i32` | NumPy配列をそのまま渡す |
 | 省略できる引数 | `time=`・`offset=` など | `cotocoa_send_defaults` で作る `cotocoa_send_options` | `time=`・`offset=` など |
@@ -55,6 +57,7 @@ Fortranの型名と手続き名は `ctca_` で始まりますが、従来APIの 
 | 受け取る | `ctx%receive` | `cotocoa_receive` | `ctx.receive` |
 | 全ポートから受け取る | `ctx%receive('*', ...)` | `cotocoa_receive(ctx, NULL, ...)` | `ctx.receive()` |
 | プロセス0だけで受け取る | — | `cotocoa_receive_alone` | [`App`](APP.md) |
+| [求められた値](INPUTS.md)を答える | `message%reply` | `cotocoa_reply` | `message.reply`、[`App`](APP.md)では `provide` |
 | 届くポートの名前 | — | `cotocoa_incoming` | `ctx.ports()` |
 | Taskを受け取る | `ctx%next_task` | `cotocoa_next_task` | `ctx.tasks` |
 | 配列を取り出す | `message%copy_to` | `cotocoa_message_view` | `message.array` |
@@ -130,7 +133,7 @@ MPIを初期化する前に使います（[1つの実行ファイルから起動
 | `offset` | 全体領域の中での開始位置。0始まり。`publish` では0 | `send`・`submit` の引数 |
 | `global_shape` | 全体領域の形 | `send`・`submit` の引数。`publish` では `shape` と同じ |
 | `sequence` | 通し番号。1から始まる。`publish` では接続ごと、`send`・`submit` では接続と送信プロセスごと | 自動 |
-| `kind` | `stream` か `task` か | 接続の `kind` |
+| `kind` | `stream` か `task` か `input` か。`input` は[値を求めるメッセージ](INPUTS.md)で、配列が無く、`shape`・`axes`・`units` は求められている値のもの | 接続の `kind` |
 | `delivery` | `all` か `latest` か | 接続の `delivery` |
 
 取り出し方は言語によって異なります。
@@ -144,7 +147,7 @@ MPIを初期化する前に使います（[1つの実行ファイルから起動
 | 項目 | 定数（Fortran・C） |
 | --- | --- |
 | `form` | `COTOCOA_ARRAY`・`COTOCOA_GRID`・`COTOCOA_ROWS` |
-| `kind` | `COTOCOA_STREAM`・`COTOCOA_TASK` |
+| `kind` | `COTOCOA_STREAM`・`COTOCOA_TASK`・`COTOCOA_INPUT` |
 | `delivery` | `COTOCOA_ALL`・`COTOCOA_LATEST` |
 | `dtype` | `COTOCOA_FLOAT64`・`COTOCOA_FLOAT32`・`COTOCOA_INT32` |
 
@@ -159,6 +162,7 @@ AssemblerのFrameでは、`shape` が `global_shape` と同じ、`offset` がす
 | フレームのまとまり | `publish` で渡したものは、全プロセスの分が揃った形でだけ届く |
 | 順序（Stream） | 同じ接続・同じ送信プロセスからのメッセージは、送った順に届く。`publish` では、同じ接続のフレームは渡した順に届く。異なる送信プロセス間、異なる接続間の順序は決まっていない |
 | 順序（Task） | どのワーカーが受け取るか、どの順に完了するかは決まっていない |
+| [`input`](INPUTS.md) の値 | ステップ s の値を決めるとき、受信側には、送信側がステップ s − `ahead` の `input` より前に渡したものがすべて届いている（`latest` の接続を除く） |
 | 受信中の配列 | 受け取った配列の内容が、後から変わることはない（`latest`・borrowでも） |
 | 終端 | すべての送信側プログラムが終了し、渡されたものがすべて受信された後に、受信側へ知らされる |
 
@@ -185,7 +189,7 @@ AssemblerのFrameでは、`shape` が `global_shape` と同じ、`offset` がす
 | 決まり | 理由 |
 | --- | --- |
 | Contextは、1プロセスにつき1つ。開いて閉じるのは1回だけ | 開く処理と閉じる処理は、ジョブ内の全プロセスが揃って行うため |
-| `define`・`wants`・`publish`（行の表も同じ）は、プログラムの全プロセスが同じ順序で呼ぶ | 1つのフレームを、全プロセスで作るため |
+| `define`・`wants`・`publish`（行の表も同じ）と `define_input`・`input` は、プログラムの全プロセスが同じ順序で呼ぶ | 1つのフレームを、全プロセスで作るため |
 | [`trigger`](EXPORT.md#条件が成り立ったときtrigger) の接続があれば、`flush` も全プロセスで呼び、`wants`・`publish`・`flush` を集団通信と同じに扱う | 判定に全プロセスの値が要り、判定の後に各プロセスが自分の分を送るまで、フレームが完了しないため |
 | `define` は、最初の `wants`・`publish` より前に、すべて済ませる | 設定と格子が合っているかを、始めに確かめるため |
 | 受信側は、メッセージを完了通知してから次を受信する | 1つのグループが同時に持てる未完了のメッセージは1件 |
