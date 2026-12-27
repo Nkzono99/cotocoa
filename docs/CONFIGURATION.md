@@ -185,8 +185,9 @@ connections:
 | --- | --- | --- | --- |
 | `every` | `1` | 1以上の整数 | 何ステップごとに新しい値にするか。値が変わるのは、`every` の倍数のステップ |
 | `ahead` | `0` | 0〜4000 | 何ステップ前に値を尋ねるか |
+| `selection` | 全体 | `{軸: 点か [下限, 上限]}` | 格子の値のうち、受け取る[範囲](INPUTS.md#一部の範囲だけを受け取るselection)。間隔と条件の文は書けない |
 
-この2つと、`from`・`to`・`name`・`kind` のほかは書けません。使い方は[受け手の値を計算に入れる](INPUTS.md)にあります。
+この3つと、`from`・`to`・`name`・`kind` のほかは書けません。使い方は[受け手の値を計算に入れる](INPUTS.md)にあります。
 
 ### 接続を複数書くとき
 
@@ -264,7 +265,7 @@ reduce max
 | `connection 名前` | `name`。省略できない |
 | `from プログラム ポート`・`to プログラム ポート` | `from`・`to`。`.` ではなく空白で区切る |
 | `task` | `kind: task` |
-| `input` | `kind: input`。続けて書けるのは `every N` と `ahead N` だけ。`from`・`to` の向きはYAMLと同じ |
+| `input` | `kind: input`。続けて書けるのは `every N` と `ahead N`、間隔の無い `select` だけ。`from`・`to` の向きはYAMLと同じ |
 | `latest` | `delivery: latest` |
 | `slots N` | `buffer_slots` |
 | `axes 名前 ...`・`units 文字列`・`time_unit 文字列` | 同じ名前の項目 |

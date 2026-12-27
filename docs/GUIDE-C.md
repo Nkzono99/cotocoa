@@ -422,6 +422,7 @@ cotocoa_message_release(message);
 | `cotocoa_borrow` | [コピーせずに送る](BORROW.md) |
 | `cotocoa_flush` | 渡したものがすべて完了するまで待つ |
 | `cotocoa_define_input`・`cotocoa_input` | [受け手からもらう値](INPUTS.md)を登録する・受け取る |
+| `cotocoa_input_range` | 値が来る[範囲](INPUTS.md#値が来る範囲を調べるinput_range)。与えるプログラムが無ければ `count` が0 |
 | `cotocoa_reply` | 種類が `COTOCOA_INPUT` のメッセージに、[求められた値](INPUTS.md)を答える |
 | `cotocoa_message_question`・`cotocoa_answer` | `cotocoa_receive_alone` の後に、ほかのプロセスから答える |
 | `cotocoa_receive` | メッセージを受け取る |

@@ -398,6 +398,7 @@ end if
 | `ctx%submit_borrow(name, array, ticket [, step] [, time] [, offset] [, global_shape] [, status])` | Taskを[コピーせずに依頼する](BORROW.md) |
 | `ctx%flush([status])` | 渡したものがすべて完了するまで待つ |
 | `ctx%define_input(name, global_shape, offset, shape [, dtype] [, axes] [, units] [, time_unit] [, status])` | [受け手からもらう値](INPUTS.md)を登録する |
+| `ctx%input_range(name, offset, shape [, status])` | 値が来る[範囲](INPUTS.md#値が来る範囲を調べるinput_range)。`offset` と `shape` は3要素で、与えるプログラムが無ければ `shape` が0 |
 | `ctx%input(name, values, given, step [, time] [, time_step] [, status])` | このステップの値を `values` に受け取る |
 | `message%reply(values [, status])` | 種類が `COTOCOA_INPUT` のメッセージに、[求められた値](INPUTS.md)を答える |
 | `ctx%receive(name, message, has_message [, status])` | メッセージを受け取る |

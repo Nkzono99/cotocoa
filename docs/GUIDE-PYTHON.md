@@ -275,6 +275,7 @@ ctx.send("samples", field, step=10)
 | `ctx.define_rows(port, columns, *, id=None, time_unit="")` | 行の表を登録する |
 | `ctx.publish_rows(port, columns, *, step, time=None)` | 行の表を渡す。`columns` は、列の名前から1次元配列への辞書 |
 | `ctx.define_input(port, global_shape, *, offset, shape, dtype, axes, units, time_unit)` | [受け手からもらう値](INPUTS.md)を登録する |
+| `ctx.input_range(port)` | 値が来る[範囲](INPUTS.md#値が来る範囲を調べるinput_range) `(先頭, 大きさ)`。与えるプログラムが無ければ `None` |
 | `ctx.input(port, *, step, time=None, time_step=0.0)` | このステップの値。与えるプログラムが無ければ `None` |
 | `ctx.send(name, array, *, step, time=None, offset=None, global_shape=None)` | 各プロセスの配列を送る |
 | `ctx.borrow(name, array, *, step=0, time=None, offset=None, global_shape=None)` | [コピーせずに送り](BORROW.md)、Ticketを返す |
