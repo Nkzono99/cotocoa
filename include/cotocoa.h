@@ -125,7 +125,8 @@ int cotocoa_launch(const char *command, cotocoa_error *error);
  * program is the name of the simulation in the plan. provides lists what it can send,
  * one line each, `grid PORT AXIS ...` or `rows PORT COLUMN ...`, and what it can take
  * from other programs (define_input), `input PORT [AXIS ...]`; the table is
- * then checked against it. NULL: that is left to define_*.
+ * then checked against it, but for the axes of an input. NULL: a quantity is checked by
+ * define_*, a value by the first cotocoa_input, and by nothing if there is none.
  * plan is the text for cotocoa_open, and lives as long as the object. ranks is the
  * number of ranks that the programs with a command take.
  * launch gives them the last ranks of the job, in the order of their names; there it

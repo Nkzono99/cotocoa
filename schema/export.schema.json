@@ -1,12 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "The [export] table of a simulation that sends its data with CoToCoA",
+  "title": "The [export] table of a simulation that is coupled to other programs with CoToCoA",
   "description": "Shared by the simulations. Take $defs into the schema of the input file, refer to export, and add what only this simulation has: the names of its quantities (export_connection.properties.from) and of the values that it takes (export_input.properties.to; without any, remove export.properties.inputs and require connections), and its own settings under its own name (export.properties.NAME). It has only keywords that mean the same in draft 7.",
   "$ref": "#/$defs/export",
   "$defs": {
     "export": {
       "type": "object",
-      "description": "Send data of the running simulation to other programs of the same MPI job.",
+      "description": "Send data of the running simulation to other programs of the same MPI job, and take values from them.",
       "additionalProperties": false,
       "required": [
         "programs"

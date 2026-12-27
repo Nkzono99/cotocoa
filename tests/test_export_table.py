@@ -83,6 +83,12 @@ def test_inputs():
     e0 = {**E0, 'to': 'sim.e0', 'every': 10, 'ahead': 20}
     sent = ['connection plane', 'from sim phi', 'to viewer plane', 'every 1']
     assert lines(table(PHI, inputs=[e0]), PROVIDES+'input e0')[1] == [*head, *sent, 'connection e0', *given, 'every 10', 'ahead 20']
+    assert len(lines(table(*[PHI]*200, inputs=[{**E0, 'to': f'e{i}'} for i in range(56)]))[1]) == 2+4*200+4*56       # as many as there may be
+    # Names that begin like another one.
+    programs = {'view': {}, 'viewer': {}}
+    plan = lines(table({**PHI, 'to': 'view.a', 'from': 'simx'}, inputs=[{**E0, 'to': 'simx'}], programs=programs))[1]
+    assert plan[3:6] == ['connection a', 'from sim simx', 'to view a'] and plan[7:10] == ['connection simx', 'from viewer wave', 'to sim simx']
+    assert 'from is a quantity' in refused(table({**PHI, 'from': 'simx.phi'}))
     # One set of names for both.
     plan = lines(table({**PHI, 'to': 'viewer.e0'}, inputs=[E0, {**E0, 'to': 'b0', 'name': 'mine'}]))[1]
     assert [line for line in plan if line.startswith('connection')] == ['connection e0', 'connection e0_2', 'connection mine']
@@ -137,7 +143,7 @@ def test_text_of_json():
 
 ERRORS = [
     ('1', '[export]: must be a table'),
-    ({}, 'needs a program that receives'),
+    ({}, 'needs another program'),
     ({'programs': VIEWER}, 'needs at least one [[export.connections]]'),
     ({'programs': VIEWER, 'connections': []}, 'needs at least one'),
     ({'every': 1}, '[export]: unknown key every (known: programs'),

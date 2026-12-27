@@ -343,7 +343,7 @@ static int by_name(const void *a,const void *b)
 /* In the order of their names: the reader of the input file may not know in which order they were written. */
 static int read_programs(plan *p,const value *programs,cotocoa_export *x)
 {
-    if(!programs || programs->type!=TABLE || !programs->count) return refuse(p,"needs a program that receives, [export.programs.NAME]");
+    if(!programs || programs->type!=TABLE || !programs->count) return refuse(p,"needs another program, [export.programs.NAME]");
     if(programs->count>=COTOCOA_MAX_PROGRAMS) return refuse(p,"at most %d programs can receive",COTOCOA_MAX_PROGRAMS-1);
     const value *sorted[COTOCOA_MAX_PROGRAMS]; int n=0; p->programs=programs;
     for(const value *v=programs->first;v;v=v->next) sorted[n++]=v;
