@@ -3,7 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
-#ifndef COTOCOA_WITHOUT_MPI     /* then only cotocoa_export_* except launch */
+#ifndef COTOCOA_WITHOUT_MPI     /* then only cotocoa_export_* (without launch) and cotocoa_launch_rank, _size */
 #include <mpi.h>
 #endif
 
