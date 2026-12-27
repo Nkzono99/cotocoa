@@ -278,7 +278,7 @@ call message%copy_to(potential)
 | `message%port()`・`message%source()`・`message%source_port()` | `character(len=64)` | 受信ポート名、送信側のプログラム名とポート名 |
 | `message%reduce()` | `character(len=64)` | 設定の `reduce` のまとめ方（`max` など）。無ければ空白 |
 | `message%shape()`・`message%axes()` | `integer(c_int64_t)` の配列・`character(len=64)` の配列 | 届いた配列の形と、各軸の名前 |
-| `message%positions(axis)` | `real(c_double)` の配列 | `publish` で届いた配列が、登録した格子の第 `axis` 軸（1始まり）のどの点か（0始まりの番号）。まとめた軸では要素が0個 |
+| `message%positions(axis)` | `real(c_double)` の配列 | `publish` で届いた配列が、登録した格子の第 `axis` 軸（1始まり）のどの点か（0始まりの番号）。まとめた軸では要素が0個。[値を求めるメッセージ](INPUTS.md)では、求められている点 |
 | `message%grid_shape()`・`message%grid_axes()` | 配列 | 登録した格子の大きさと、軸の名前 |
 | `message%columns()`・`message%ids()` | `character(len=64)` の配列・`integer(c_int64_t)` の配列 | 行の表の列の名前と、識別列の値 |
 | `message%source_rank()`・`message%offset()` | `integer`・`integer(c_int64_t)` の配列 | `send` で届いた配列の、送信元のプロセス番号と開始位置（0始まり） |

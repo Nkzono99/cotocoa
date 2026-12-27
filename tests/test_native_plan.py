@@ -46,7 +46,7 @@ def test_every_extraction_is_read(tmp_path):
     (SMALL.replace('4 2', '')+'start 5\nstop 4\n', 'stop is before start'),
     (SMALL.replace('4 2', '')+'where x > 1\nwhere x > 1\n', 'given twice'), (SMALL.replace('4 2', '')+'  where  x > 1\n  trigger max(x) > 1\npoint 1\n', 'points cannot be combined'), (SMALL.replace('4 2', '')+'point 1\nwhere x > 1\n', 'points cannot be combined'),
     (SMALL+'ahead 1\n', 'ahead is for an input'), (INPUT+'start 1\n', 'no option but every, ahead and a selection'), (INPUT+'latest\n', 'no option but every, ahead and a selection'),
-    (INPUT+'where x > 1\n', 'no option but every, ahead and a selection'), (INPUT+'select x 1 5 2\n', 'no stride'),
+    (INPUT+'where x > 1\n', 'no option but every, ahead and a selection'), (INPUT+'select x 1 5 2\n', 'without a stride'), (INPUT+'select x 1.5\n', 'takes a grid point'), (INPUT+'select x 1 2.5\n', 'takes a grid point'),
     (INPUT+'ahead 4001\n', 'invalid line'), (INPUT+'connection d\nfrom a z\nto b y\ninput\n', 'an input has one source'),
     (INPUT+'connection d\nfrom a z\nto b z\n', 'cannot both send and receive'),
     ('x'*5000, 'line too long'),

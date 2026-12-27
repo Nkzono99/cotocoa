@@ -172,7 +172,8 @@ def test_inputs(config):
     part = {**data['connections'][1], 'selection': {'x': [10, -1], 'z': 16}}
     assert load_config({**data, 'connections': [data['connections'][0], part]}).text() == plan.text()+'select x 10 -1\nselect z 16\n'
     for settings, reason in (
-            ({'selection': 'x > 1'}, 'e0.selection: a condition is for rows'), ({'selection': {'x': [1, 9, 2]}}, 'without a stride'),
+            ({'selection': 'x > 1'}, 'e0.selection must map axis names'), ({'selection': [1]}, 'e0.selection must map axis names'),
+            *(({'selection': {'x': x}}, 'e0.selection.x must be .* without a stride') for x in ([1, 9, 2], [1, 9, 1], 1.5, [1, 2.5], [1], True, float('nan'))),
             ({'selection': {'x': '1'}}, 'e0.selection.x must be'), ({'ahead': -1}, 'ahead must be an integer from 0 to 4000'), ({'every': 0}, 'every must be'), ({'start': 3}, "unknown=\\['start'\\]"),
             ({'from': 'other.e0'}, 'unknown program'), ({'kind': 'stream', 'every': 1}, 'cannot both send and receive|unknown')):
         entry = {**data['connections'][1], **settings}

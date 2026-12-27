@@ -336,6 +336,8 @@ static int read_input(plan *p,const value *c,int number)
     if(!(v=other(p,source->text,&port,to,"from is program.port and to is a value that the simulation takes")) || !begin(p,c,to)) return 0;
     add(p,"from %s %s\nto %s %s\ninput\n",v->key,port,p->program,to);
     if(part && part->type!=TABLE) return refuse(p,"selection is a point or [low, high] for each axis, such as {x = [10, 50], z = 16}");
+    for(const value *a=part ? part->first : NULL;a;a=a->next)
+        if(a->type==LIST ? a->count!=2 : a->type!=NUMBER) return refuse(p,"selection.%.70s is a grid point or [low, high], without a stride",a->key);
     return line(p,c,"every","every",NUMBER) && line(p,c,"ahead","ahead",NUMBER) && read_selection(p,part);
 }
 

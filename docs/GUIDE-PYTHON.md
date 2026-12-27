@@ -156,7 +156,7 @@ for message in ctx.receive("potential"):
 | `message.port`・`message.source`・`message.source_port` | 受信ポート名、送信側のプログラム名とポート名 |
 | `message.reduce` | 設定の `reduce` のまとめ方（`"max"` など）。無ければ `None` |
 | `message.axes`・`message.units` | 配列の各軸の名前、値の単位 |
-| `message.coordinates` | `publish` で届いた配列が、登録した格子のどの点の値か。軸の名前から番号の配列への辞書 |
+| `message.coordinates` | `publish` で届いた配列が、登録した格子のどの点の値か。軸の名前から番号の配列への辞書。[値を求めるメッセージ](INPUTS.md)では、求められている点 |
 | `message.grid_shape`・`message.grid_axes` | 登録した格子の大きさと、軸の名前 |
 | `message.columns`・`message.column(名前)` | 行の表の列の名前、1つの列の配列 |
 | `message.source_rank`・`message.offset` | `send` で届いた配列の、送信元のプロセス番号と、全体領域の中での開始位置（0始まり） |

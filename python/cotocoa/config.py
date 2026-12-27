@@ -179,12 +179,13 @@ def _selection(value, where):
 
 def _input_selection(c):
     chosen, where = c.get('selection', {}), f'{c["name"]}.selection'
-    if isinstance(chosen, str):
-        raise ConfigError(f'{where}: a condition is for rows; an input takes a range for each axis, such as {{z: [4, 20]}}')
-    lines = _selection(chosen, where)
-    if any(isinstance(x, list) and len(x) > 2 for x in chosen.values()):
-        raise ConfigError(f'{where}: an input needs every point of its ranges; give [low, high] without a stride')
-    return lines
+    if not isinstance(chosen, dict):
+        raise ConfigError(f'{where} must map axis names to a grid point or [low, high], such as {{x: [10, 50], z: 16}}')
+    for name, points in chosen.items():
+        points = points if isinstance(points, list) and len(points) == 2 else [points]
+        if any(type(p) not in (int, float) or not float(p).is_integer() for p in points):
+            raise ConfigError(f'{where}.{name} must be a grid point or [low, high], without a stride')
+    return _selection(chosen, where)
 
 
 def _points(points, where):

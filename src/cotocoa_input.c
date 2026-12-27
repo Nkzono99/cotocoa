@@ -78,8 +78,9 @@ int cotocoa_define_input(cotocoa_context *ctx,const char *port,const cotocoa_gri
         else if(!g->axes[d][0]) snprintf(named.axes[d],64,"axis_%d",d);
         int64_t n=named.shape[d],low=named.offset[d],count=named.count[d]; in->size[d]=count;
         inside=inside && n>0 && low>=0 && count>=0 && low<=n && count<=n-low;
+        for(int k=0;k<d && d<g->ndim;++k) if(!strcmp(named.axes[k],named.axes[d])) rc=ctco_fail(error,COTOCOA_INVALID,"define_input %s: two axes have the name %s",port,named.axes[d]);
     }
-    if(good && inside) rc=choose_part(&ctx->plan.connections[index],&named,&s,error);
+    if(good && inside && !rc) rc=choose_part(&ctx->plan.connections[index],&named,&s,error);
     for(int d=0;good && inside && !rc && d<3;++d) {
         int64_t first=named.offset[d]>s.low[d] ? named.offset[d] : s.low[d],end=named.offset[d]+named.count[d],stop=s.low[d]+s.count[d],n=(end<stop ? end : stop)-first;
         in->into[d]=first-named.offset[d]; in->box[d]=n; in->direct&=n==in->size[d];
@@ -123,6 +124,7 @@ int cotocoa_input_range(const cotocoa_context *ctx,const char *port,int64_t offs
     for(int d=0;d<3;++d) offset[d]=count[d]=0;
     if(!is_defined(ctx,port)) return ctco_fail(error,COTOCOA_INVALID,"input_range %s: call define_input for it first",port);
     int index=input_of(ctx,port); if(index<0) return COTOCOA_OK;
+    if(!ctx->routes[index].input) return ctco_fail(error,COTOCOA_INVALID,"input_range %s: its define_input failed",port);
     const ctco_wanted *w=&ctx->routes[index].input->definition->wanted;
     memcpy(offset,w->low,sizeof(w->low)); memcpy(count,w->count,sizeof(w->count)); return COTOCOA_OK;
 }

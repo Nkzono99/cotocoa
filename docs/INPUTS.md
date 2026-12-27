@@ -196,6 +196,9 @@ with cotocoa.Context("thermostat") as ctx:
 | Fortran | `message%kind() == COTOCOA_INPUT` | `call message%reply(values)` |
 | C | `metadata.kind == COTOCOA_INPUT` | `cotocoa_reply(message, &view, &error)` |
 
+`selection` があるときに求められている点の番号は、Pythonでは `message.coordinates`、Fortranでは `message%positions(axis)`、
+Cでは `cotocoa_message_positions` で調べます。
+
 配列は、メッセージの `shape` と同じ形で渡します。型は `float64` か、求められている型と同じものにします。
 受け手が複数のプロセスのときは、全プロセスが `reply` を呼び、プロセス0の値が使われます。
 

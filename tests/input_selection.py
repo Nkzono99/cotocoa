@@ -11,6 +11,8 @@ MISTAKES = {
     'outside': ({'x': [2, 9]}, 'connection v: selection x [2, 9] is not within the grid points 0 to 7'),
     'reversed': ({'x': [5, 2]}, 'connection v: selection x [5, 2] is not within the grid points 0 to 7'),
     'axis': ({'w': 1}, "connection v: the grid has no axis 'w'; it has x, y"),
+    'twice': ({'x': 1}, 'define_input v: two axes have the name x'),
+    'caught': ({'x': [2, 9]}, 'input_range v: its define_input failed'),
     'names': ({'x': [2, 5]}, 'define_input v: the ranks define different arrays')}
 
 
@@ -54,8 +56,15 @@ def chosen(grid, axes, selection):
 def simulation(mistake):
     with cotocoa.Context('sim') as ctx:
         rank = ctx.comm.Get_rank()
+        if mistake == 'caught':         # a program that goes on after the error may not crash
+            for ask in (lambda: ctx.define_input('v', (8, 8), axes='xy'), lambda: ctx.input_range('v'), lambda: ctx.input('v', step=0)):
+                try:
+                    ask()
+                except (RuntimeError, ValueError) as error:
+                    print(rank, error, flush=True)
+            raise RuntimeError('three errors')
         if mistake != 'none':
-            ctx.define_input('v', (8, 8), axes='xy' if mistake != 'names' or rank < 3 else 'yx')
+            ctx.define_input('v', (8, 8), axes={'names': 'xy' if rank < 3 else 'yx', 'twice': 'xx'}.get(mistake, 'xy'))
             return
         given = list(cases())
         for i, (grid, axes, _, dtype, parts) in enumerate(given):

@@ -330,6 +330,7 @@ cotocoa_message_metadata(message, &meta, &error);
 すべての項目は[リファレンス](REFERENCE.md#メッセージに付く情報)にあります。
 
 `publish` で届いた配列が、格子のどの点の値かは、`cotocoa_message_positions` で調べます。
+[値を求めるメッセージ](INPUTS.md)では、求められている点の番号になります。
 
 ```c
 double x[64];

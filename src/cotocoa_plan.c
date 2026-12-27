@@ -273,7 +273,10 @@ static const char *validate(ctco_plan *p)
         if(c->ahead && c->kind!=CTCO_INPUT) return "ahead is for an input";
         if(c->kind==CTCO_INPUT) {
             if(c->delivery!=CTCO_ALL || (x->given&2)) return "an input takes no option but every, ahead and a selection of ranges";
-            for(int k=0;k<x->range_count;++k) if(x->ranges[k].stride!=1) return "the selection of an input has every point of its ranges: no stride";
+            for(int k=0;k<x->range_count;++k) {
+                const ctco_range *r=&x->ranges[k];
+                if(r->stride!=1 || r->low!=(double)r->first || r->high!=(double)r->last) return "the selection of an input takes a grid point or [low, high] for each axis, without a stride";
+            }
             /* The program that uses the value asks for it, so that a program still either sends or receives. */
             int asks=c->consumer; char port[64];
             c->consumer=c->producer; c->producer=asks;
