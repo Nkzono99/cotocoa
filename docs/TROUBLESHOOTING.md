@@ -58,6 +58,7 @@ cotocoa: rank=2 program=analysis: receive: complete the previous message first
 | `--launcher slurm requires an existing Slurm allocation` | Slurmのジョブの外で実行している。ジョブスクリプトの中か、対話ジョブの中で実行する |
 | `run/probe must execute on compute resources, not a KUDPC login/transfer node` | KUDPCのログインノードで実行している。計算ノードで実行する |
 | `cotocoa-probe is not executable; build/install it or pass its explicit path` | `probe` で使うプログラムが見つからない。`pip install -e .` で入れた場合は、[ビルド](INSTALL.md#ソースからビルドする)したか確認する。別の場所にある場合は `PATH` に加えるか、`--probe` で指定する |
+| `... is a libcotocoa of another version than the Python package` | 環境変数 `COTOCOA_LIBRARY` が古いライブラリを指している。`unset COTOCOA_LIBRARY` で消す |
 | `cannot load libcotocoa; install cotocoa with pip, build it with CMake or set COTOCOA_LIBRARY` | Pythonからライブラリを読み込めない。メッセージの後半に理由が出る。`libmpi` が見つからないときは、インストールしたときと同じMPIの環境（モジュール）にする。`pip install -e .` で入れた場合は、`build/libcotocoa.so` があるか確認する |
 
 ### 起動直後のエラー
@@ -235,6 +236,21 @@ runtime:
 | `message already completed` | 同じメッセージを2回完了通知した |
 | `receive requires the Context of a receiving program` | 送信側のプログラムで受信しようとした |
 | `copy_to: destination type or rank differs from the message` | （Fortran）`copy_to` に渡した配列の型か次元数が、届いた配列と違う。`selection` で断面にすると次元が1つ減る |
+
+### App
+
+| メッセージ | 原因と対処 |
+| --- | --- |
+| `nothing is connected to ...` | `app.each` や `app.on` に書いたポート名が、設定の `to` にない |
+| `no function or method takes ...` | 設定で届くことになっているポートを、どの関数もメソッドも受け取らない。受け取るものを登録するか、接続を消す |
+| `... waits for ..., which is not registered with each` | `app.on(関数)` の関数に `@app.each(...)` が付いていない |
+| `... on needs parentheses with what the method takes` | `@app.on` の後ろに `("ポート名")` がない |
+| `its processes did not register the same functions and classes in the same order` | 登録の順がプロセスごとに違う。集合（`set`）を回しながら登録していないか、プロセス番号で分けていないかを確かめる |
+| `frames of several ports can only be joined if each has one per step` | そろえて受け取るポートに、1ステップで2件以上届いた |
+| `... come from different programs, whose steps cannot be joined` | 別々のプログラムから届くポートを、そろえて受け取ろうとした。1つのクラスで別々に受け取り、ステップ番号で組にする |
+| `port ... got step ... when 20 steps of ... had come after it` | そろえて受け取るポートの片方が、20ステップより遅れて届いた。両方の接続に同じ `trigger` を付ける |
+| `cannot pickle ...`、`Can't get local object ...` | 関数や `finish` の戻り値が、pickleできないもの（開いたファイル、関数の中で定義した関数など）になっている。配列や数値にして返す |
+| `receive_alone: ... gets tasks` | `App` はTaskを受け取れない。[`ctx.tasks`](TASKS.md) を使う |
 
 ### Assembler
 

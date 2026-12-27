@@ -65,7 +65,11 @@ def _integer(value, where, low=1, high=2**63-1):
 def _real(value, where):
     if isinstance(value, str) and re.fullmatch(r'[-+]?[0-9.]+[eE][-+]?[0-9]+', value):
         raise ConfigError(f'{where}: YAML reads {value} as a text; write it with a point and a sign, such as 1.0e+30')
-    if type(value) not in (int, float) or not math.isfinite(value):
+    try:
+        finite = type(value) in (int, float) and math.isfinite(value)
+    except OverflowError:
+        finite = False
+    if not finite:
         raise ConfigError(f'{where} must be a finite number')
     return value
 
@@ -99,6 +103,8 @@ def _names(value, where, most):
     return names
 
 
+MAX_COMPARISONS, MAX_QUANTITIES = 64, 16
+_TOKENS = re.compile(r'(?:\s|[A-Za-z_][A-Za-z0-9_]*|[-+]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?(?![A-Za-z0-9_.])|[<>=!]=|[<>()\[\],=])*', re.ASCII)
 COMPARISONS = {ast.Eq: '==', ast.NotEq: '!=', ast.Lt: '<', ast.LtE: '<=', ast.Gt: '>', ast.GtE: '>='}
 
 
@@ -132,14 +138,23 @@ def _logic(node, where, trigger):
 
 
 def _condition(value, where, trigger=False):
-    """The text of a condition. Its grammar is a part of Python's."""
+    """The text of a condition. Its grammar is a part of Python's, without comments and other things that the C reader has not."""
     try:
-        return _logic(ast.parse(' '.join(value.split()), mode='eval').body, where, trigger)
+        if stray := value[_TOKENS.match(value).end():]:
+            raise ValueError(f'unexpected {stray.split()[0]!r}')
+        tree = ast.parse(' '.join(value.split()), mode='eval').body
+        text = _logic(tree, where, trigger)
+        nodes = list(ast.walk(tree))
     except ConfigError:
         raise
-    except (SyntaxError, ValueError, RecursionError) as exc:
+    except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
         example = 'max(rho, z=[0, 4]) > 3 and not min(phi) < -1' if trigger else 'vz > 0 and not (x < 10 or x > 50)'
         raise ConfigError(f'{where} is not a condition such as "{example}": {exc}') from None
+    if sum(len(n.ops) for n in nodes if isinstance(n, ast.Compare)) > MAX_COMPARISONS:
+        raise ConfigError(f'{where} has more than {MAX_COMPARISONS} comparisons')
+    if len({_subject(n, where, trigger) for n in nodes if isinstance(n, ast.Call)}) > MAX_QUANTITIES:
+        raise ConfigError(f'{where} has more than {MAX_QUANTITIES} different quantities')
+    return text
 
 
 def _selection(value, where):

@@ -684,8 +684,12 @@ const char *cotocoa_incoming(const cotocoa_context *ctx,int index)
 }
 int cotocoa_receive_alone(cotocoa_context *ctx,cotocoa_error *e)
 {
-    if(!ctx || ctx->role!=CTCO_CONSUMER || ctx->ended || ctx->received) return ctco_fail(e,COTOCOA_STATE,"receive_alone comes before the first receive of a receiving program");
-    ctx->listeners=1; ctx->ended=ctx->rank!=0; return COTOCOA_OK;
+    if(!ctx || ctx->role!=CTCO_CONSUMER || (!ctx->alone && (ctx->ended || ctx->received))) return ctco_fail(e,COTOCOA_STATE,"receive_alone comes before the first receive of a receiving program");
+    for(int k=0;k<ctx->plan.connection_count;++k)
+        if(ctx->plan.connections[k].consumer==ctx->program && ctx->plan.connections[k].kind==CTCO_TASK)
+            return ctco_fail(e,COTOCOA_STATE,"receive_alone: %s gets tasks; every rank of a group receives those",ctx->plan.connections[k].target_port);
+    if(!ctx->alone) { ctx->alone=1; ctx->listeners=1; ctx->ended=ctx->rank!=0; }
+    return COTOCOA_OK;
 }
 int cotocoa_receive(cotocoa_context *ctx,const char *name,cotocoa_message **out,cotocoa_error *e)
 { return receive_impl(ctx,name,-1,out,e); }

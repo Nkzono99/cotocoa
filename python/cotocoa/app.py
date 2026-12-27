@@ -2,68 +2,78 @@
 
 Rank 0 receives the frames and hands each of them to the process that works on it. A
 function has no memory, so frames go to whichever process is free. An object of a class
-has one, so it stays in one process and sees its frames in the order of the steps.
+has one, so it stays in one process. Rank 0 also decides in which order the methods of an
+object are called, as if a function were done at once: the order is the same with any
+number of processes, whenever the functions end.
 """
 from __future__ import annotations
 
+from collections import deque
 import inspect
+import pickle
 import sys
 
 from .runtime import Context
 
 _WORK, _DONE, _FINISHED = 1, 2, 3
+# Steps for which a frame waits for those of other ports. A program sends a step of all its ports
+# before it goes on, but it may take some steps to find out whether a trigger is met.
+_WAIT = 20
+
+
+def _name(handler):
+    return getattr(handler, "__name__", type(handler).__name__)
 
 
 def _sources(sources, where):
     if not sources or not (all(isinstance(s, str) and s for s in sources) or (len(sources) == 1 and callable(sources[0]))):
         raise TypeError(f"{where} needs the names of ports, or one function that was registered with each")
+    if len(set(sources)) < len(sources):
+        raise ValueError(f"{where} names a port twice: {', '.join(sources)}")
     return sources
 
 
 def on(*sources):
     """Mark a method of a registered class: on("ex", "ez") is called with the frames of one step
     when all of them have come, and on(function) with the step and what the function returned."""
+    _sources(sources, "on")
+
     def mark(method):
-        method._cotocoa_on = [_sources(sources, "on"), *getattr(method, "_cotocoa_on", [])]
+        function = getattr(method, "__func__", method)      # of a static or class method
+        function._cotocoa_on = [sources, *getattr(function, "_cotocoa_on", [])]
         return method
+    mark._cotocoa_unused = True
     return mark
 
 
 class _Join:
     """Frames of several ports that belong to the same step."""
     def __init__(self, ports):
-        self.ports, self.steps = ports, {}
+        self.ports, self.steps, self.last, self.source, self.given_up = ports, {}, {}, None, None
 
     def add(self, message):
         """All frames of the step of this one, once they are there."""
         if len(self.ports) == 1:
             return [message]
         port, step = message.port, message.step
+        if message.source != (self.source or message.source):
+            raise RuntimeError(f"{' and '.join(self.ports)} come from different programs, whose steps cannot be joined")
+        if step <= self.last.get(port, step-1):
+            raise RuntimeError(f"port {port} got step {step} after step {self.last[port]}; frames of several ports can only be joined if each has one per step")
+        self.source, self.last[port] = message.source, step
         # A port sends its steps in order: what it has not sent for an earlier step will not come.
         self.steps = {s: f for s, f in self.steps.items() if s >= step or port in f}
+        while len(self.steps) > _WAIT:
+            self.given_up = min(self.steps)
+            del self.steps[self.given_up]
+        if self.given_up is not None and step <= self.given_up:
+            raise RuntimeError(f"port {port} got step {step} when {_WAIT} steps of {' or '.join(p for p in self.ports if p != port)} had come after it")
         frames = self.steps.setdefault(step, {})
-        if port in frames:
-            raise RuntimeError(f"port {port} got step {step} twice; frames of several ports can only be joined if each has one per step")
         frames[port] = message
         if len(frames) < len(self.ports):
             return None
         del self.steps[step]
         return [frames[p] for p in self.ports]
-
-
-class _Results:
-    """What a function returned, in the order of its frames, for one method."""
-    def __init__(self, method):
-        self.method, self.taken, self.early = method, 0, {}
-
-    def add(self, number, step, value):
-        """How many results the method got now."""
-        before = self.taken
-        self.early[number] = step, value
-        while self.taken in self.early:
-            self.method(*self.early.pop(self.taken))
-            self.taken += 1
-        return self.taken-before
 
 
 class App:
@@ -89,45 +99,62 @@ class App:
 
         def register(function):
             if function in self._functions:
-                raise ValueError(f"{function.__name__} is registered twice")
+                raise ValueError(f"{_name(function)} is registered twice")
             self._functions[function] = ports
             return function
         return register
 
     def register(self, cls, *args, **kwargs):
         """Register a class. One process makes the object with these arguments and keeps it until the end."""
+        if not isinstance(cls, type):
+            raise TypeError(f"register needs a class, then what its __init__ gets, not {cls!r}")
         self._classes.append((cls, args, kwargs, self._methods(cls)))
         return cls
 
     def _methods(self, cls):
         found = []
         for name, method in inspect.getmembers(cls, callable):
-            for sources in getattr(method, "_cotocoa_on", ()):
+            if hasattr(method, "_cotocoa_unused"):
+                raise TypeError(f'{cls.__name__}.{name}: on needs parentheses with what the method takes, such as on("port")')
+            # A method that replaces one of a parent class takes what that one took.
+            marks = (getattr(vars(c).get(name), "__func__", vars(c).get(name)) for c in cls.__mro__)
+            for sources in next((m._cotocoa_on for m in marks if hasattr(m, "_cotocoa_on")), ()):
                 if callable(sources[0]) and sources[0] not in self._functions:
-                    raise ValueError(f"{cls.__name__}.{name} waits for {sources[0].__name__}, which is not registered with each")
+                    raise ValueError(f"{cls.__name__}.{name} waits for {_name(sources[0])}, which is not registered with each")
                 found.append((name, sources))
         if not found:
             raise ValueError(f"{cls.__name__} has no method marked with on")
         return found
 
-    def _check(self, connected):
+    def _check(self, context):
+        connected = set(context.ports())
         handled = {port for ports in self._functions.values() for port in ports}
         handled |= {s for *_, methods in self._classes for _, sources in methods for s in sources if isinstance(s, str)}
-        for ports, text in ((handled-set(connected), "nothing is connected to"), (set(connected)-handled, "no function or method takes")):
+        for ports, text in ((handled-connected, "nothing is connected to"), (connected-handled, "no function or method takes")):
             if ports:
                 raise RuntimeError(f"program {self.name}: {text} {', '.join(sorted(ports))}")
+        # The processes refer to handlers by their number.
+        known = [(_name(f), ports) for f, ports in self._functions.items()], \
+            [(_name(cls), [(name, [s if isinstance(s, str) else _name(s) for s in sources]) for name, sources in methods]) for cls, _, _, methods in self._classes]
+        if context.comm.bcast(known) != known:
+            raise RuntimeError(f"program {self.name}: its processes did not register the same functions and classes in the same order")
 
     def run(self):
         """Handle everything that comes. Returns on one process only, with what `finish` of each
         registered object returned; the other processes end here."""
         with self._context as context:
-            self._check(context.ports())
+            self._check(context)
             context._call("receive_alone")
             rank = context.comm.Get_rank()
             results = _Master(self, context).run() if rank == 0 else _Worker(self, context.comm).run()
         if rank:
             sys.exit()
         return results
+
+
+def _packed(value):
+    """A copy that nobody changes: the function may use its array again, and a method may change what it gets."""
+    return pickle.dumps(value, pickle.HIGHEST_PROTOCOL)
 
 
 class _Process:
@@ -137,39 +164,74 @@ class _Process:
         self.functions = list(app._functions)
         workers = range(1, ranks) if ranks > 1 else [0]
         self.homes = [workers[k % len(workers)] for k in range(len(app._classes))]
-        self.objects, self.results, self.readers = {}, {}, {f: [] for f in range(len(self.functions))}
-        for k, (cls, args, kwargs, methods) in enumerate(app._classes):
-            if self.homes[k] == rank:
-                self.objects[k] = cls(*args, **kwargs)
-            for m, (name, sources) in enumerate(methods):
-                if isinstance(sources[0], str):
-                    continue
-                f = self.functions.index(sources[0])
-                self.readers[f].append((self.homes[k], (k, m)))
-                if k in self.objects:
-                    self.results[k, m] = f, _Results(getattr(self.objects[k], name))
+        self.readers = {f: [] for f in range(len(self.functions))}      # objects and methods that get its results
+        for k, (*_, methods) in enumerate(app._classes):
+            for m, (_, sources) in enumerate(methods):
+                if callable(sources[0]):
+                    self.readers[self.functions.index(sources[0])].append((k, m))
+        self.objects = {k: cls(*args, **kwargs) for k, (cls, args, kwargs, _) in enumerate(app._classes) if self.homes[k] == rank}
+        self.calls, self.results = {k: deque() for k in self.objects}, {}
 
-    def call(self, target, number, step, messages):
-        """target: (function,) or (object, method)."""
-        frames = [self.app._frame(m) for m in messages]
-        if len(target) == 2:
-            k, m = target
-            getattr(self.objects[k], self.app._classes[k][3][m][0])(*frames)
-            return
-        value = self.functions[target[0]](*frames)
-        for home, reader in self.readers[target[0]]:
-            if home == self.rank:
-                self.take(reader, number, step, value)
+    def handle(self, calls):
+        """Each is (function, number, step, messages), or (object, method, function or None, number, step, messages).
+        The method None marks the end of the calls that an object gets because of one frame."""
+        worked = False
+        for call in calls:
+            if len(call) == 4:
+                self.work(*call)
+                worked = True
             else:
-                self.send(("result", reader, number, step, value), home, _WORK)
+                self.calls[call[0]].append(call[1:])
+                self.proceed(call[0])
+        if worked:
+            self.done(None)
 
-    def take(self, reader, *result):
-        for _ in range(self.results[reader][1].add(*result)):
-            if self.rank:
-                self.send("result", 0, _DONE)
+    def work(self, f, number, step, messages):
+        value = self.functions[f](*map(self.app._frame, messages))
+        if self.readers[f]:
+            value = _packed(value)
+            for home in {self.homes[k] for k, _ in self.readers[f]}:
+                if home == self.rank:
+                    self.take(f, number, value)
+                else:
+                    self.send(("result", f, number, pickle.PickleBuffer(value)), home, _WORK)
+
+    def take(self, f, number, value):
+        """The result of a function for the objects here."""
+        self.results[f, number] = [value, sum(k in self.objects for k, _ in self.readers[f])]
+        for k in {k for k, _ in self.readers[f] if k in self.objects}:
+            self.proceed(k)
+
+    def proceed(self, k):
+        """Call the methods of an object up to the first one whose result is not there yet."""
+        calls = self.calls[k]
+        while calls:
+            m, f, number, step, messages = calls[0]
+            if m is None:
+                calls.popleft()
+                self.done(k)
+                continue
+            method = getattr(self.objects[k], self.app._classes[k][3][m][0])
+            if f is None:
+                calls.popleft()
+                method(*map(self.app._frame, messages))
+            else:
+                result = self.results.get((f, number))
+                if result is None:
+                    return
+                calls.popleft()
+                result[1] -= 1
+                if not result[1]:
+                    del self.results[f, number]
+                method(step, pickle.loads(result[0]))
+
+    def done(self, k):
+        """Tell rank 0 that what one frame meant for an object, or for the functions here (None), is done."""
+        if self.rank:
+            self.send(k, 0, _DONE)
 
     def finish(self):
-        return {k: o.finish() if hasattr(o, "finish") else None for k, o in self.objects.items()}
+        return {k: _packed(o.finish() if hasattr(o, "finish") else None) for k, o in self.objects.items()}
 
 
 class _Mail:
@@ -197,20 +259,17 @@ class _Worker:
         self.process = _Process(app, comm.Get_rank(), comm.Get_size(), self.mail.send)
 
     def run(self):
-        process, mail, counts = self.process, self.mail, None
+        process, mail, ended = self.process, self.mail, False
         # Results may still be on their way from other processes when rank 0 has nothing more.
-        while counts is None or any(r.taken < counts[f] for f, r in process.results.values()):
+        while not ended or any(process.calls.values()):
             kind, *content = mail.receive(mail.any, _WORK)
             if kind == "calls":
-                for call in content[0]:
-                    process.call(*call)
-                del content
-                mail.send("calls", 0, _DONE)
+                process.handle(*content)
             elif kind == "result":
                 process.take(*content)
-                del content
             else:
-                counts, = content
+                ended = True
+            del content
         mail.send(process.finish(), 0, _FINISHED)
         mail.settle()
 
@@ -219,69 +278,85 @@ class _Master:
     def __init__(self, app, context):
         self.app, self.context = app, context
         self.ranks = context.comm.Get_size()
-        self.process = _Process(app, 0, self.ranks, None)
         self.mail = _Mail(context.comm) if self.ranks > 1 else None
-        self.waiting = [0]*self.ranks       # packages that a process has not finished
-        self.results = [0]*self.ranks       # results of functions that the objects of a process still have to get
-        self.counts = [0]*len(app._functions)
-        self.targets = [((f,), _Join(ports)) for f, ports in enumerate(app._functions.values())]
-        self.targets += [((k, m), _Join(sources)) for k, (_, _, _, methods) in enumerate(app._classes)
-                         for m, (_, sources) in enumerate(methods) if isinstance(sources[0], str)]
+        self.process = _Process(app, 0, self.ranks, None)
+        self.functions = [_Join(ports) for ports in app._functions.values()]
+        self.methods = [(k, m, _Join(sources)) for k, (*_, methods) in enumerate(app._classes)
+                        for m, (_, sources) in enumerate(methods) if isinstance(sources[0], str)]
+        self.counts = [0]*len(self.functions)
+        self.working = [0]*self.ranks           # frames whose functions a process has not finished
+        self.waiting = [0]*len(app._classes)    # frames that an object is not done with
+        # An object that gets results may have to wait for one of every process.
+        gets_results = {k for readers in self.process.readers.values() for k, _ in readers}
+        self.room = [app._queue*(self.ranks if k in gets_results else 1) for k in range(len(app._classes))]
+        self.busy = [[k for k, home in enumerate(self.process.homes) if home == rank and k not in gets_results] for rank in range(self.ranks)]
 
     def calls(self, message):
-        """(target, number, step, messages) for every handler that can go on with this frame."""
-        for target, join in self.targets:
-            messages = join.add(message) if message.port in join.ports else None
-            if messages:
-                number = None
-                if len(target) == 1:
-                    number = self.counts[target[0]]
-                    self.counts[target[0]] += 1
-                yield target, number, message.step, messages
+        """What can go on with this frame, in the order in which every object sees it."""
+        for k, m, join in self.methods:
+            if message.port in join.ports and (messages := join.add(message)):
+                yield k, m, None, None, message.step, messages
+        for f, join in enumerate(self.functions):
+            if message.port in join.ports and (messages := join.add(message)):
+                number = self.counts[f]
+                self.counts[f] += 1
+                yield f, number, message.step, messages
+                for k, m in self.process.readers[f]:
+                    yield k, m, f, number, message.step, None
 
     def take_done(self):
-        """Wait until some process has finished a package or a result."""
-        done = self.mail.receive(self.mail.any, _DONE)
-        (self.waiting if done == "calls" else self.results)[self.mail.status.Get_source()] -= 1
+        """Wait until a process or an object is done with a frame."""
+        k = self.mail.receive(self.mail.any, _DONE)
+        if k is None:
+            self.working[self.mail.status.Get_source()] -= 1
+        else:
+            self.waiting[k] -= 1
+
+    def free(self, chosen):
+        """The process with the least to do, best one without objects. `chosen`: by the functions before, for the same frame."""
+        load = lambda rank: self.working[rank]+chosen.count(rank)+sum(self.waiting[k] for k in self.busy[rank])
+        return min(range(1, self.ranks), key=lambda rank: (load(rank), rank in self.process.homes, rank))
 
     def give(self, message):
-        packages = {}       # one for each process, so that it gets a frame once
+        """This waits only for what was given before, so that the processes can always go on."""
+        packages, chosen, objects = {}, [], set()       # one package for each process, so that it gets a frame once
         while self.mail.comm.Iprobe(self.mail.any, _DONE):
             self.take_done()
         for call in self.calls(message):
-            if len(call[0]) == 2:
-                rank = self.process.homes[call[0][0]]
-            else:
-                while min(self.waiting[1:]) >= self.app._queue:
+            if len(call) == 4:
+                while self.working[rank := self.free(chosen)] >= self.app._queue:
                     self.take_done()
-                rank = min(range(1, self.ranks), key=lambda r: (self.waiting[r]+(r in packages), r in self.process.homes, r))
+                chosen.append(rank)
+            else:
+                while self.waiting[call[0]] >= self.room[call[0]]:
+                    self.take_done()
+                objects.add(call[0])
+                rank = self.process.homes[call[0]]
             packages.setdefault(rank, []).append(call)
+        for k in objects:
+            self.waiting[k] += 1
+            packages[self.process.homes[k]].append((k, None, None, None, None, None))
+        for rank in set(chosen):
+            self.working[rank] += 1
         for rank, calls in packages.items():
-            readers = [home for target, *_ in calls if len(target) == 1 for home, _ in self.process.readers[target[0]]]
-            while self.waiting[rank] >= self.app._queue or any(self.results[r] >= self.app._queue*self.ranks for r in readers):
-                self.take_done()
-            for r in readers:
-                self.results[r] += 1
             self.mail.send(("calls", calls), rank, _WORK)
-            self.waiting[rank] += 1
 
     def run(self):
         for message in self.context.receive():
             if self.mail:
                 self.give(message)
             else:
-                for call in self.calls(message):
-                    self.process.call(*call)
+                self.process.handle(self.calls(message))
             message.complete()
         if not self.mail:
             finished = self.process.finish()
         else:
             for rank in range(1, self.ranks):
-                self.mail.send(("end", self.counts), rank, _WORK)
+                self.mail.send(("end",), rank, _WORK)
             finished = {}
             for rank in range(1, self.ranks):
                 finished.update(self.mail.receive(rank, _FINISHED))
-            while any(self.waiting) or any(self.results):
+            while any(self.working) or any(self.waiting):
                 self.take_done()
             self.mail.settle()
-        return [finished[k] for k in range(len(self.app._classes))]
+        return [pickle.loads(finished[k]) for k in range(len(self.app._classes))]

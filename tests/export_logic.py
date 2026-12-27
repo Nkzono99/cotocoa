@@ -34,7 +34,7 @@ def row(rng):
     return around(rng, name, {
         'x': lambda r: r.choice(('0', '-0.5', '.25', '+1.5', '2.5e-1', repr(r.uniform(-2, 2)))),
         'kind': lambda r: r.choice(('1', '2.0', '2.5', '-1', '1e30'))}.get(
-            name, lambda r: r.choice((str(BIG+r.randrange(-3, 12)), f'{BIG}.0', '1.0e+30', '-9223372036854775808'))))
+            name, lambda r: r.choice((str(BIG+r.randrange(-3, 12)), f'{BIG}.0', '1.0e+30', '-1.0e+30', '-9223372036854775808', '9223372036854775807'))))
 
 
 def quantity(rng):
@@ -57,7 +57,7 @@ def table(rank, step):
     rng = np.random.default_rng([rank, step])
     x = rng.choice([0.0, -0.5, 0.25, 1.5, np.nan, np.inf, -np.inf, 2.0], 700)
     return {'x': np.where(rng.random(700) < 0.5, rng.normal(size=700), x), 'id': BIG+rng.integers(-4, 13, 700),
-            'key': BIG+rng.integers(-4, 13, 700), 'kind': rng.integers(-2, 4, 700).astype(np.int32)}
+            'key': rng.choice([2**63-1, -2**63, *range(BIG-4, BIG+13)], 700), 'kind': rng.integers(-2, 4, 700).astype(np.int32)}
 
 
 def grids(step):

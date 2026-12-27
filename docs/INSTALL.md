@@ -12,6 +12,7 @@ MPICC=mpicc python -m pip install git+https://github.com/Nkzono99/cotocoa.git
 
 `cotocoa` コマンド、Python API、ライブラリ本体（`libcotocoa.so`）、確認用プログラム（`cotocoa-probe`）が入ります。
 ライブラリは、このときに `MPICC` のMPIでビルドされます。CMakeは無ければ自動で用意されます。
+環境変数 `COTOCOA_LIBRARY` を設定していると、そちらが優先されます。以前の手順で設定していたときは、消してください。
 
 - **`MPICC` には、連携する相手のプログラムと同じMPIのコンパイララッパーを書きます。**
   Intel MPIでは `mpiicc` です。省くと、`PATH` の `mpicc` などから探します。

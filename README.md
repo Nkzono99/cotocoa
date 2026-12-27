@@ -137,7 +137,7 @@ Pythonの `ctca4py`）も、そのまま使えます。
 [tnanri/cotocoa](https://github.com/tnanri/cotocoa) を基にした
 [Nkzono99/cotocoa](https://github.com/Nkzono99/cotocoa) です。
 高水準APIはこのリポジトリの `main` ブランチで提供しています。
-ライセンスは [LICENSE](LICENSE) を参照してください。
+ライセンスは、元のCoToCoAも、このリポジトリで加えた変更も [MIT](LICENSE) です。
 
 CoToCoAの開発者：Takeshi Nanri、Yuto Katoh、Keiichiro Fukazawa、Yohei Miyake、
 Kazuya Nakazawa、Jingde Zhow、Youhei Sunada、Haichao Zhao。

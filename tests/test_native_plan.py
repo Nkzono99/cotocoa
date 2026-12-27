@@ -42,7 +42,7 @@ def test_every_extraction_is_read(tmp_path):
     (SMALL.replace('4 2', '')+'reduce max x y z\nreduce max x y z\n', 'invalid line'),
     (SMALL.replace('4 2', '')+'columns a b\ncolumns a b\n', 'invalid line'),
     (SMALL.replace('4 2', '')+'start 5\nstop 4\n', 'stop is before start'),
-    (SMALL.replace('4 2', '')+'where x > 1\nwhere x > 1\n', 'not a selection such as'), (SMALL.replace('4 2', '')+'point 1\nwhere x > 1\n', 'points cannot be combined'),
+    (SMALL.replace('4 2', '')+'where x > 1\nwhere x > 1\n', 'given twice'), (SMALL.replace('4 2', '')+'  where  x > 1\n  trigger max(x) > 1\npoint 1\n', 'points cannot be combined'), (SMALL.replace('4 2', '')+'point 1\nwhere x > 1\n', 'points cannot be combined'),
     ('x'*5000, 'line too long'),
 ])
 def test_errors_are_explained(tmp_path, text, reason):
@@ -54,10 +54,11 @@ def test_errors_are_explained(tmp_path, text, reason):
 def test_conditions(tmp_path, trigger):
     """The reader in C, which gets the text of a parameter file as it is, and the one in Python take the same."""
     good = ['{a} > 2', '2<{a}', '1 <= {a} < 5', 'not {a} == 1', 'not not {a} != 1', '(({a} > 1))', '{a} > 1 and {b} < -2.5 or not ({a} > +3. or {b} >= .5e-3)',
-            ' or '.join(['{a} > 1']*64), 'not '*100+'{a} > 1', ' and '.join(['{a} > 1 ']*20)]
+            ' or '.join(['{a} > 1']*64), ' and '.join(['not {a} != 1']*64), ' or '.join(['1 < {a} < 2']*32), 'not '*100+'{a} > 1', ' and '.join(['{a} > 1 ']*20)]
     bad = ['', '{a}', '2', '{a} > ', '> 2', '{a} = 2', '{a} > 2 and', '({a} > 2', '{a} > 2)', '{a} > {b}', '1 < 2', '1 < {a} != 3', '1 < {a} < 2 < 3',
            '{a} > 2 {b} > 2', '{a} > inf', '{a} > nan', '{a} > 1e999', 'not', 'and > 2', '{a} >> 2', '{a} > 2 or or {b} > 2', '{a} > 2; {b} > 2', '{a} > 1j',
-           '{a} > True', '{a} + 1 > 2', '{a} is 2', '{a} > "2"']
+           '{a} > True', '{a} + 1 > 2', '{a} is 2', '{a} > "2"', '{a} > 2 # and {b} > 2', '{a} > 2\n#\nand {b} > 2', '{a} > 0x10', '{a} > 1_000', '1e999 {a} > 2',
+           '{a} > '+'9'*400, '{a} > 2 and \uff58 > 2', '{a} > 2 \\ and {b} > 2']
     if trigger:
         good += ['max(rho, z=[0, 4]) > 3', 'mean( rho , x = 3 , y=[-4,-1, 2] ) > 3']
         bad += ['x > 2', 'median(x) > 2', 'max() > 2', 'max(x, 3) > 2', 'max(x, z=[1]) > 2', 'max(x, z=[1, 2, 0]) > 2', 'max(x, z=(1, 2)) > 2',
@@ -69,7 +70,7 @@ def test_conditions(tmp_path, trigger):
     small = SMALL.replace('4 2', '')
     for text in good+bad:
         text = text.format(a=a, b=b)
-        native = check(tmp_path, f'{small}{word} {text}\n')
+        native = check(tmp_path, f'{small}{word} {text}\n'.replace('\n#\n', ' # '))
         config['connections'][0][key] = text
         try:
             plan = load_config(config).text()
@@ -79,5 +80,13 @@ def test_conditions(tmp_path, trigger):
         else:
             assert native.returncode == 0 and text not in [g.format(a=a, b=b) for g in bad], (text, native.stderr)
             assert check(tmp_path, plan).returncode == 0, plan
-    for text in (' or '.join([f'{a} > 1']*65), '('*200+f'{a} > 1'+')'*200):
-        assert check(tmp_path, f'{small}{word} {text}\n').returncode == 1
+    limits = [(' or '.join([f'{a} > 1']*65), 'comparisons'), (' or '.join([f'1 < {a} < 2']*33), 'comparisons')]
+    if trigger:
+        limits.append((' or '.join(f'max(x, z={i}) > 1' for i in range(17)), 'different quantities'))
+    for text, reason in limits:
+        assert reason in check(tmp_path, f'{small}{word} {text}\n').stderr
+        config['connections'][0][key] = text
+        with pytest.raises(ConfigError, match=reason):
+            load_config(config)
+    deep = check(tmp_path, f'{small}{word} '+'('*200+f'{a} > 1'+')'*200+'\n')
+    assert deep.returncode == 1 and 'parentheses' in deep.stderr

@@ -200,7 +200,8 @@ int cotocoa_receive(cotocoa_context *ctx, const char *name,
 /* The port of the index-th connection to this program, or NULL after the last one. */
 const char *cotocoa_incoming(const cotocoa_context *ctx, int index);
 /* Every rank calls this before the first receive if only rank 0 is to receive and
- * complete. The others get nothing, and only close. */
+ * complete. The others get nothing, and only close. What one program publishes then
+ * comes in the order in which it was sent. Not for tasks. */
 int cotocoa_receive_alone(cotocoa_context *ctx, cotocoa_error *error);
 /* NULL or "*" receives any incoming port. Named receive requires all incoming
  * connections to use that port; it never silently skips queued messages. */

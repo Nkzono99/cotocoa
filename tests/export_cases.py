@@ -109,6 +109,10 @@ CASES = {
     # Steps 3, 7 and 11 by the first condition, less 11 by the second and 3 by the third.
     'trigger_three': ('surface', {'trigger': 'max(rho) > 3 and not (max(flags, x=[0, 8], y=6) >= 60 or min(phi, z=0) < 3001)'},
                       when(lambda s: s == 7, lambda s: whole('surface', s)), ('x', 'y')),
+    # Many Intel programs take the smallest numbers for zero.
+    'trigger_zero': ('surface', {'trigger': 'max(rho, x=0, y=0, z=0) > 0'}, when(lambda s: s % 4, lambda s: whole('surface', s)), ('x', 'y')),
+    'above_zero': ('particles', {'selection': 'vz > 0', 'columns': ['vz']}, lambda s: rows(s, ['vz'], lambda x, vz, id: vz > 0), ('row', 'column')),
+    'below_zero': ('particles', {'selection': '0 > vz', 'columns': ['vz']}, lambda s: rows(s, ['vz'], lambda x, vz, id: vz < 0), ('row', 'column')),
     'flags': ('flags', {'selection': {'y': 1}}, lambda s: whole('flags', s)[:, 1], ('x', 'z')),
     'flag_sum': ('flags', {'reduce': 'sum'}, lambda s: np.array([whole('flags', s).sum()], float), ('value',)),
     'surface': ('surface', {}, lambda s: whole('surface', s), ('x', 'y')),

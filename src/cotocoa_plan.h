@@ -6,12 +6,13 @@
 #define COTOCOA_MAX_PROGRAMS 64
 #define COTOCOA_MAX_CONNECTIONS 256
 #define COTOCOA_MAX_POINTS 65536
-#define COTOCOA_MAX_TERMS 128
+#define COTOCOA_MAX_COMPARISONS 64
+#define COTOCOA_MAX_TERMS (4*COTOCOA_MAX_COMPARISONS)   /* n comparisons, n-1 and/or, one not for each of these */
 #define COTOCOA_MAX_QUANTITIES 16
 enum { CTCO_PRODUCER = 0, CTCO_CONSUMER = 1 };
 enum { CTCO_STREAM = 0, CTCO_TASK = 1, CTCO_ALL = 0, CTCO_LATEST = 1 };
 enum { CTCO_NONE = 0, CTCO_MIN = 1, CTCO_MAX = 2, CTCO_SUM = 3, CTCO_MEAN = 4 };
-enum { CTCO_WITHIN = 0, CTCO_AND = 1, CTCO_OR = 2, CTCO_NOT = 3 };
+enum { CTCO_EQUAL = 1, CTCO_DIFFERENT, CTCO_NOT_ABOVE, CTCO_NOT_BELOW, CTCO_BELOW, CTCO_ABOVE, CTCO_AND, CTCO_OR, CTCO_NOT };
 
 typedef struct {
     char name[64];
@@ -38,13 +39,15 @@ typedef struct {
 
 typedef struct {
     int op;
-    int subject;            /* CTCO_WITHIN: a column, known after define_rows, or a quantity */
-    ctco_range range;
+    char name[64];
+    int subject;            /* a column, known after define_rows, or a quantity */
+    double value;           /* what it is compared with */
+    int64_t first, last;    /* the integers for which the comparison holds (CTCO_DIFFERENT: does not hold) */
 } ctco_term;
 
 /* Comparisons joined by and, or, not: the terms are in the order in which a stack evaluates them. */
 typedef struct {
-    int term_count, quantity_count;
+    int comparison_count, term_count, quantity_count;
     ctco_term terms[COTOCOA_MAX_TERMS];
     ctco_quantity quantities[COTOCOA_MAX_QUANTITIES];
 } ctco_condition;

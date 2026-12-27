@@ -389,9 +389,9 @@ int cotocoa_define_rows(cotocoa_context *ctx,const char *name,int columns,const 
             if(j==q->id_column) e->id_output=k;
         }
         for(int k=0;t->where && k<t->where->term_count;++k) {
-            ctco_term *w=&t->where->terms[k]; if(w->op!=CTCO_WITHIN) continue;
-            int j=0; while(j<columns && strcmp(w->range.name,q->columns[j])) ++j;
-            if(j==columns) return ctco_fail(error,COTOCOA_INVALID,"connection %s: %s has no column '%s'; it has %s",c->name,name,w->range.name,listed);
+            ctco_term *w=&t->where->terms[k]; if(w->op>=CTCO_AND) continue;
+            int j=0; while(j<columns && strcmp(w->name,q->columns[j])) ++j;
+            if(j==columns) return ctco_fail(error,COTOCOA_INVALID,"connection %s: %s has no column '%s'; it has %s",c->name,name,w->name,listed);
             w->subject=j;
         }
         for(int k=0;k<t->range_count;++k) {
@@ -477,16 +477,24 @@ static int combined(int op) { return op==CTCO_MEAN ? CTCO_SUM : op; }
  * does not go unnoticed. */
 static int condition_holds(const export *e,const ctco_condition *c)
 {
-    double v[COTOCOA_MAX_QUANTITIES]; int holds[COTOCOA_MAX_TERMS],top=0;
+    double v[COTOCOA_MAX_QUANTITIES]; int holds[COTOCOA_MAX_COMPARISONS],top=0;
     for(int k=0;k<e->watch_count;++k) {
         const watch *w=&e->watches[k]; v[k]=c->quantities[k].reduce==CTCO_MEAN ? w->global[0]/w->points : w->global[0];
         if(w->global[1]!=0 || is_nan(v[k])) return 1;
     }
     for(int k=0;k<c->term_count;++k) {
         const ctco_term *t=&c->terms[k];
-        if(t->op==CTCO_WITHIN) holds[top++]=v[t->subject]>=t->range.low && v[t->subject]<=t->range.high;
-        else if(t->op==CTCO_NOT) holds[top-1]=!holds[top-1];
-        else { --top; holds[top-1]=t->op==CTCO_AND ? holds[top-1] && holds[top] : holds[top-1] || holds[top]; }
+        switch(t->op) {
+        case CTCO_NOT: holds[top-1]=!holds[top-1]; break;
+        case CTCO_AND: --top; holds[top-1]=holds[top-1] && holds[top]; break;
+        case CTCO_OR: --top; holds[top-1]=holds[top-1] || holds[top]; break;
+        case CTCO_EQUAL: holds[top++]=v[t->subject]==t->value; break;
+        case CTCO_DIFFERENT: holds[top++]=v[t->subject]!=t->value; break;
+        case CTCO_NOT_ABOVE: holds[top++]=v[t->subject]<=t->value; break;
+        case CTCO_NOT_BELOW: holds[top++]=v[t->subject]>=t->value; break;
+        case CTCO_BELOW: holds[top++]=v[t->subject]<t->value; break;
+        default: holds[top++]=v[t->subject]>t->value;
+        }
     }
     return holds[0];
 }
@@ -887,24 +895,37 @@ static int keep_between(const cotocoa_column *c,int64_t low,int64_t high,int64_t
     for(int i=0;i<n;++i) { index[kept]=index[i]; kept+=v[i]>=low && v[i]<=high; }
     return kept;
 }
-/* A selection with and, or and not. */
+#define COMPARE(sign) for(int i=0;i<n;++i) to[i]=v[i] sign a; break
+static void compare(const double *v,int op,double a,unsigned char *to,int n)
+{
+    switch(op) {
+    case CTCO_EQUAL: COMPARE(==);
+    case CTCO_DIFFERENT: COMPARE(!=);
+    case CTCO_NOT_ABOVE: COMPARE(<=);
+    case CTCO_NOT_BELOW: COMPARE(>=);
+    case CTCO_BELOW: COMPARE(<);
+    case CTCO_ABOVE: COMPARE(>);
+    }
+}
+/* A selection with and, or and not. Not inline: that slows down the scan without one. */
+#ifdef __GNUC__
+__attribute__((noinline))
+#endif
 static int keep_matching(const port *q,const ctco_condition *where,int64_t first,int *index,int n)
 {
-    unsigned char match[COTOCOA_MAX_TERMS/2+1][BLOCK]; int top=0,kept=0;
+    unsigned char match[COTOCOA_MAX_COMPARISONS][BLOCK]; int top=0,kept=0,read=-1;
+    double v[BLOCK]; int64_t id[BLOCK];     /* of the column `read`; the next comparison often needs it again */
     for(int k=0;k<where->term_count;++k) {
-        const ctco_term *t=&where->terms[k]; const cotocoa_column *c=&q->now[t->subject];
-        if(t->op==CTCO_NOT) for(int i=0;i<n;++i) match[top-1][i]^=1;
-        else if(t->op==CTCO_AND) { --top; for(int i=0;i<n;++i) match[top-1][i]&=match[top][i]; }
-        else if(t->op==CTCO_OR) { --top; for(int i=0;i<n;++i) match[top-1][i]|=match[top][i]; }
-        else if(is_whole(q,t->subject)) {
-            int64_t v[BLOCK]; gather_ids(c,first,index,n,v);
-            for(int i=0;i<n;++i) match[top][i]=(v[i]>=t->range.first)&(v[i]<=t->range.last);
-            ++top;
-        } else {
-            double v[BLOCK]; gather(c,first,index,n,v);
-            for(int i=0;i<n;++i) match[top][i]=(v[i]>=t->range.low)&(v[i]<=t->range.high);
-            ++top;
-        }
+        const ctco_term *t=&where->terms[k];
+        if(t->op==CTCO_NOT) { for(int i=0;i<n;++i) match[top-1][i]^=1; continue; }
+        if(t->op==CTCO_AND) { --top; for(int i=0;i<n;++i) match[top-1][i]&=match[top][i]; continue; }
+        if(t->op==CTCO_OR) { --top; for(int i=0;i<n;++i) match[top-1][i]|=match[top][i]; continue; }
+        const cotocoa_column *c=&q->now[t->subject]; int whole=is_whole(q,t->subject); unsigned char *to=match[top++];
+        if(read!=t->subject) { if(whole) gather_ids(c,first,index,n,id); else gather(c,first,index,n,v); }
+        read=t->subject;
+        if(!whole) { compare(v,t->op,t->value,to,n); continue; }
+        int different=t->op==CTCO_DIFFERENT;
+        for(int i=0;i<n;++i) to[i]=((id[i]>=t->first)&(id[i]<=t->last))^different;
     }
     for(int i=0;i<n;++i) { index[kept]=index[i]; kept+=match[0][i]; }
     return kept;
@@ -1193,7 +1214,11 @@ int ctco_next_frame(cotocoa_context *ctx,ctco_arrival *frame,int *news)
 {
     for(int i=0;i<ctx->arrival_count;++i) {
         ctco_arrival *a=&ctx->arrivals[i]; int connection=a->notice.connection,later=0;
-        for(int k=0;k<i && !later;++k) later=ctx->arrivals[k].notice.connection==connection;    /* one after the other */
+        /* One after the other, and for rank 0 alone everything from one program. */
+        for(int k=0;k<i && !later;++k) {
+            int earlier=ctx->arrivals[k].notice.connection;
+            later=earlier==connection || (ctx->alone && ctx->plan.connections[earlier].producer==ctx->plan.connections[connection].producer);
+        }
         if(later || !definition_arrived(ctx,connection)) continue;
         ctco_origin *o=ctx->routes[connection].origin;
         if(!(a->notice.form==COTOCOA_ROWS ? rows_arrived(ctx,a,o,news) : grid_arrived(ctx,a,o,news))) continue;

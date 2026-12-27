@@ -108,6 +108,10 @@ def library():
         "assembler_release": ([ptr], None),
     }
     for name, (args, result) in signatures.items():
-        func = getattr(lib, "cotocoa_" + name)
+        try:
+            func = getattr(lib, "cotocoa_" + name)
+        except AttributeError:
+            raise RuntimeError(f"{path} is a libcotocoa of another version than the Python package"+
+                               ("; unset COTOCOA_LIBRARY" if override else "")) from None
         func.argtypes, func.restype = args, result
     return lib

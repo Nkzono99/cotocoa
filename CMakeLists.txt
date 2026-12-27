@@ -6,7 +6,11 @@ option(COTOCOA_ENABLE_FORTRAN "Build Fortran bindings and examples" ON)
 if(SKBUILD AND DEFINED ENV{MPICC})
     set(MPI_C_COMPILER $ENV{MPICC})  # as for mpi4py
 endif()
-find_package(MPI REQUIRED COMPONENTS C)
+find_package(MPI COMPONENTS C)
+if(NOT MPI_C_FOUND)
+    message(FATAL_ERROR "No MPI compiler for C. Load the MPI and set MPICC to its compiler wrapper, a name or a path without options, "
+        "such as MPICC=mpicc or MPICC=mpiicc (now: '$ENV{MPICC}').")
+endif()
 find_package(Threads REQUIRED)
 if(COTOCOA_ENABLE_FORTRAN)
     enable_language(Fortran)

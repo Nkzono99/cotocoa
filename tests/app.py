@@ -55,7 +55,7 @@ class History:
     """What it sees depends on what it has seen."""
     def __init__(self, factor=1):
         self.factor, self.pid, self.processes = factor, os.getpid(), set()
-        self.top_before, self.rises, self.drawn, self.pairs, self.lengths = 0, [], [], [], []
+        self.top_before, self.rises, self.calls = 0, [], []
 
     @app.on('top')
     def top(self, frame):
@@ -64,23 +64,24 @@ class History:
         time.sleep(0.05 if SLOW else 0)
         self.rises.append((frame.step, float(frame.array[0])-self.top_before))
         self.top_before = float(frame.array[0])
+        self.calls.append(('top', frame.step))
 
     @app.on(draw)
     def add(self, step, value):
         assert np.array_equal(value[1], phi(step)[::2]) if 'APP_LARGE' in os.environ else value[1] == step
-        self.drawn.append(step)
+        self.calls.append(('drawn', step))
         self.processes.add(value[0])
 
     @app.on(both)
     @app.on(rows)
     def number(self, step, value):
         assert value == step
-        self.lengths.append(step)
+        self.calls.append(('number', step))
 
     @app.on('third', 'top')
     def pair(self, third, top):
         assert top.array[0] == third.array.max()
-        self.pairs.append(third.step)
+        self.calls.append(('pair', third.step))
 
     def finish(self):
         assert self.pid == os.getpid()
@@ -89,6 +90,40 @@ class History:
 
 app.register(History)
 app.register(History, factor=2)
+
+
+work = np.empty(500000 if 'APP_LARGE' in os.environ else 10)
+
+
+@app.each('phi')
+def reuse(frame):
+    """What it returns is changed by the next call, and by the methods that get it."""
+    work[:] = frame.step+1
+    return work
+
+
+class Change:
+    def __init__(self):
+        self.seen = []
+
+    @app.on(reuse)
+    def change(self, step, value):
+        self.seen.append((step, value.min(), value.max()))
+        time.sleep(0.002)
+        value -= 5
+
+    def finish(self):
+        assert self.seen == [(s, s+1, s+1) for s in range(STEPS)], self.seen
+
+
+class Again(Change):
+    def change(self, step, value):      # takes what the method of the parent class took
+        super().change(step, value)
+        value[:] = 0
+
+
+app.register(Change)
+app.register(Again)
 
 
 @app.register
@@ -114,11 +149,12 @@ class Newest:
 if sys.argv[1] == 'sim':
     simulation()
 else:
-    first, second, nothing = app.run()
-    assert (first.factor, second.factor, nothing) == (1, 2, None)
+    first, second, *nothing = app.run()
+    assert (first.factor, second.factor, *nothing) == (1, 2, None, None, None)
     peak = float(phi(0).max())
     for h in (first, second):
-        steps = list(range(STEPS))
-        assert h.rises == [(s, 1000.0 if s else peak) for s in steps]
-        assert h.drawn == steps and h.pairs == steps[::3] and sorted(h.lengths) == sorted(steps[::3]+steps[::2])
+        assert h.rises == [(s, 1000.0 if s else peak) for s in range(STEPS)]
+        # As with one process: every frame in the order in which it was sent, and what a function makes of it right behind.
+        assert h.calls == [(name, s) for s in range(STEPS) for name, every in
+                           (('drawn', 1), ('top', 1), ('pair', 3), ('number', 3), ('number', 2)) if s % every == 0]
     print(f'PASS app: {len(first.processes)} processes drew', flush=True)

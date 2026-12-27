@@ -421,6 +421,8 @@ cotocoa_message_release(message);
 | `cotocoa_borrow` | [コピーせずに送る](BORROW.md) |
 | `cotocoa_flush` | 渡したものがすべて完了するまで待つ |
 | `cotocoa_receive` | メッセージを受け取る |
+| `cotocoa_receive_alone` | 最初の `cotocoa_receive` より前に全プロセスが呼ぶ。プロセス0だけが受け取り、ほかのプロセスには何も届かない |
+| `cotocoa_incoming` | このプログラムへの接続のポート名を、0番から順に得る。最後の次は `NULL` |
 | `cotocoa_message_view`・`cotocoa_message_metadata` | 受信した配列と付随情報を得る |
 | `cotocoa_message_positions` | 届いた配列が、格子のどの点の値か |
 | `cotocoa_message_column`・`cotocoa_message_ids` | 行の表の列の名前・識別列の値 |
