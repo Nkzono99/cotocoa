@@ -27,7 +27,7 @@ if(NOT WIN32)
     add_compile_options($<$<COMPILE_LANG_AND_ID:Fortran,IntelLLVM>:-fp-model=precise>)
 endif()
 
-add_library(cotocoa SHARED src/ctca.c src/ctca_f.c src/cotocoa.c src/cotocoa_plan.c src/cotocoa_config.c src/cotocoa_export.c
+add_library(cotocoa SHARED src/ctca.c src/ctca_f.c src/cotocoa.c src/cotocoa_plan.c src/cotocoa_config.c src/cotocoa_export.c src/cotocoa_input.c
     src/cotocoa_assembly.c src/cotocoa_launch.c src/cotocoa_shared.c src/cotocoa_status.c)
 target_compile_features(cotocoa PRIVATE c_std_11)
 target_link_libraries(cotocoa PRIVATE Threads::Threads)
@@ -76,6 +76,8 @@ target_link_libraries(task_c PRIVATE cotocoa)
 if(COTOCOA_ENABLE_FORTRAN)
 add_executable(heat examples/export/heat.f90)
 target_link_libraries(heat PRIVATE cotocoa_fortran)
+add_executable(rod examples/input/rod.f90)
+target_link_libraries(rod PRIVATE cotocoa_fortran)
 add_executable(snapshot_fortran examples/snapshot/fortran.f90)
 target_link_libraries(snapshot_fortran PRIVATE cotocoa_fortran)
 add_executable(task_fortran examples/tasks/fortran.f90)

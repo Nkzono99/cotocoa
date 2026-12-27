@@ -16,7 +16,8 @@
 #define COTOCOA_MAX_TERMS (4*COTOCOA_MAX_COMPARISONS)   /* n comparisons, n-1 and/or, one not for each of these */
 #define COTOCOA_MAX_QUANTITIES 16
 enum { CTCO_PRODUCER = 0, CTCO_CONSUMER = 1 };
-enum { CTCO_STREAM = 0, CTCO_TASK = 1, CTCO_ALL = 0, CTCO_LATEST = 1 };
+enum { CTCO_STREAM = 0, CTCO_TASK = 1, CTCO_INPUT = 2, CTCO_ALL = 0, CTCO_LATEST = 1 };
+#define COTOCOA_MAX_AHEAD 4000
 enum { CTCO_NONE = 0, CTCO_MIN = 1, CTCO_MAX = 2, CTCO_SUM = 3, CTCO_MEAN = 4 };
 enum { CTCO_EQUAL = 1, CTCO_DIFFERENT, CTCO_NOT_ABOVE, CTCO_NOT_BELOW, CTCO_BELOW, CTCO_ABOVE, CTCO_AND, CTCO_OR, CTCO_NOT };
 
@@ -60,7 +61,7 @@ typedef struct {
 
 /* What a connection extracts from what the program publishes. */
 typedef struct {
-    int given;              /* any option was set: only publish may serve the connection */
+    int given;              /* any option was set: only publish may serve the connection. 2: one besides every */
     int64_t every, start, stop, sample;
     int dtype;              /* 0: as published */
     int range_count;
@@ -77,7 +78,8 @@ typedef struct {
 typedef struct {
     char name[64], source_port[64], target_port[64];
     char axes[3][64], units[64], time_unit[64];     /* empty: not given */
-    int producer, consumer, slots, kind, delivery;
+    int producer, consumer, slots, kind, delivery;  /* input: the consumer answers what the producer asks */
+    int64_t ahead;
     ctco_extract extract;
 } ctco_connection;
 
@@ -110,7 +112,8 @@ int ctco_is_name(const char *text);
  *   connection NAME                    the lines below belong to it
  *   from PROGRAM PORT
  *   to PROGRAM PORT
- *   task | latest                      default: a stream that delivers everything
+ *   task | latest | input              default: a stream that delivers everything
+ *   ahead N                            input: a value is asked for so many steps before it is used
  *   slots N
  *   axes NAME ... / units TEXT / time_unit TEXT
  *   every N / start STEP / stop STEP

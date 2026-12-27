@@ -8,6 +8,7 @@ from ._native import Column, Error, Grid, Metadata, Options, RowFilter, View, li
 
 _TYPES = {"float64": 1, "float32": 2, "int32": 3, "int64": 4}
 _NAMES = {code: name for name, code in _TYPES.items()}
+_KINDS = ("stream", "task", "input")
 
 
 def _int64(value, name):
@@ -49,7 +50,7 @@ class Context:
         self._used = False
         self.comm = None
         self._pins = []
-        self._columns, self._axes = {}, {}
+        self._columns, self._axes, self._inputs, self._given = {}, {}, {}, set()
 
     def open(self):
         if self._used:
@@ -95,15 +96,15 @@ class Context:
 
     def ports(self):
         """The ports of this program that something is connected to."""
-        return [port for port, _, _ in self._incoming()]
+        return [port for port, *_ in self._incoming()]
 
     def _incoming(self):
-        """Port, buffer_slots and steps of every connection to this program."""
+        """Port, kind, buffer_slots and steps of every connection to this program."""
         self._require_open()
-        found, slots, steps = [], C.c_int(), [C.c_int64() for _ in range(3)]
-        while name := self._lib.cotocoa_incoming(self._handle, len(found), C.byref(slots), *map(C.byref, steps)):
+        found, kind, slots, steps = [], C.c_int(), C.c_int(), [C.c_int64() for _ in range(3)]
+        while name := self._lib.cotocoa_incoming(self._handle, len(found), C.byref(kind), C.byref(slots), *map(C.byref, steps)):
             start, stop, every = (s.value for s in steps)
-            found.append((name.decode(), slots.value, range(start, stop+1, every)))
+            found.append((name.decode(), _KINDS[kind.value], slots.value, range(start, stop+1, every)))
         return found
 
     # -- sending arrays ------------------------------------------------------------
@@ -115,10 +116,13 @@ class Context:
             raise ValueError("needs a native int32/float32/float64 NumPy array with one to three dimensions")
         options = Options(_int64(step, "step"), time is not None, 0.0 if time is None else time,
                           _three(offset, "offset", array.ndim), _three(global_shape, "global_shape", array.ndim))
+        return C.byref(self._view(array)), C.byref(options)
+
+    @staticmethod
+    def _view(array):
         rest = 3-array.ndim
-        view = View(array.ctypes.data, _TYPES[array.dtype.name], array.ndim,
+        return View(array.ctypes.data, _TYPES[array.dtype.name], array.ndim,
                     (C.c_int64*3)(*array.shape, *(1,)*rest), (C.c_int64*3)(*array.strides, *(0,)*rest))
-        return C.byref(view), C.byref(options)
 
     def send(self, name, array, *, step, time=None, offset=None, global_shape=None):
         """Send this rank's array. offset and global_shape place it in a global array."""
@@ -163,16 +167,23 @@ class Context:
 
     def define(self, port, global_shape, *, offset=None, shape=None, dtype="float64", axes=(), units="", time_unit=""):
         """Offer a grid. offset and shape give the part this rank owns (default: all of it)."""
+        if dtype not in ("float64", "float32", "int32"):
+            raise ValueError("define needs float64, float32 or int32")
+        grid = self._grid(global_shape, offset, shape, dtype, axes, units, time_unit)
+        self._call("define_grid", port.encode(), C.byref(grid))
+        self._axes[port] = grid.ndim
+
+    @staticmethod
+    def _grid(global_shape, offset, shape, dtype, axes, units, time_unit):
         ndim = len(global_shape)
-        if dtype not in ("float64", "float32", "int32") or not 1 <= ndim <= 3 or len(axes) not in (0, ndim):
-            raise ValueError("define needs one to three axes and float64, float32 or int32")
+        if not 1 <= ndim <= 3 or len(axes) not in (0, ndim):
+            raise ValueError("needs one to three axes")
         grid = Grid(_TYPES[dtype], ndim, _three(global_shape, "global_shape"), _three(offset, "offset", ndim),
                     _three(global_shape if shape is None else shape, "shape", ndim))
         for d, axis in enumerate(axes):
             grid.axes[d].value = axis.encode()
         grid.units, grid.time_unit = units.encode(), time_unit.encode()
-        self._call("define_grid", port.encode(), C.byref(grid))
-        self._axes[port] = grid.ndim
+        return grid
 
     def define_rows(self, port, columns, *, id=None, time_unit=""):
         """Offer a table with any number of rows per rank; id names the integer column that identifies a row."""
@@ -211,6 +222,52 @@ class Context:
         self._call("rows_begin", port.encode(), step, native, 0, C.cast(None, C.POINTER(RowFilter)), 1)
         self._call("rows_scan", port.encode(), 0, 0, len(arrays[0]))
         self._call("publish_rows", port.encode(), C.byref(Options(step, time is not None, 0.0 if time is None else time)))
+
+    # -- values from another program -------------------------------------------------
+
+    def define_input(self, port, global_shape, *, offset=None, shape=None, dtype="float64", axes=(), units="", time_unit=""):
+        """Take an array that another program may give. offset and shape: the part this rank needs (default: all of it)."""
+        import numpy as np
+        if dtype not in ("float64", "float32"):
+            raise ValueError("define_input needs float64 or float32")
+        grid = self._grid(global_shape, offset, shape, dtype, axes, units, time_unit)
+        self._call("define_input", port.encode(), C.byref(grid))
+        self._inputs[port] = np.zeros(tuple(grid.count)[:grid.ndim], dtype, order="F")
+
+    def input(self, port, *, step, time=None, time_step=0.0):
+        """The part of this rank of the value that holds at this step, or None if no program gives it.
+        The array is read-only, and the next call for the port changes it."""
+        if port not in self._inputs:
+            raise ValueError(f"input {port}: call define_input for it first")
+        values, given = self._inputs[port], C.c_int()
+        options = Options(_int64(step, "step"), time is not None, 0.0 if time is None else time)
+        self._call("input", port.encode(), C.byref(options), time_step, C.byref(self._view(values)), C.byref(given))
+        if given.value:
+            self._given.add(port)
+        if port not in self._given:
+            return None
+        values = values.view()
+        values.flags.writeable = False
+        return values
+
+    def reply(self, message, values):
+        """Answer a message of the kind "input", which another process of the program may have received.
+        values: an array of message.shape, or one that repeats along axes of length 1."""
+        import numpy as np
+        if message._question is None:
+            raise RuntimeError(f"{message.port} is no input: there is nothing to reply to")
+        array, where = np.asarray(values), f"the value for {message.port} at step {message.step}"
+        if array.dtype.kind not in "fiub":
+            raise TypeError(f"{where} must be numbers, not {values!r:.80}")
+        array = array.astype(message.dtype, copy=False)
+        if array.size == 1 and message.shape == (1,)*len(message.shape):
+            array = array.reshape(message.shape)
+        if array.ndim != len(message.shape) or any(n not in (1, m) for n, m in zip(array.shape, message.shape)):
+            raise ValueError(f"{where} needs the shape {message.shape}, not {array.shape}")
+        if not np.isfinite(array).all():
+            raise ValueError(f"{where} is not finite")
+        array = np.broadcast_to(array, message.shape)
+        self._call("answer", message._question, C.byref(self._view(array)))
 
     # -- receiving -----------------------------------------------------------------
 
@@ -272,7 +329,7 @@ class Message:
             self.global_shape = None
         self.axes = tuple(_text(axis) for axis in meta.axes[:meta.ndim])
         self.units, self.time_unit = meta.units.decode(), meta.time_unit.decode()
-        self.kind = 'task' if meta.kind else 'stream'
+        self.kind = _KINDS[meta.kind]
         self.name, self.port, self.source = meta.name.decode(), meta.port.decode(), meta.source.decode()
         self.source_port, self.source_count = meta.source_port.decode(), meta.source_count
         self.reduce = meta.reduce.decode() or None
@@ -282,7 +339,12 @@ class Message:
         self.grid_axes = tuple(_text(axis) for axis in meta.grid_axes[:meta.grid_ndim])
         self.columns = tuple(lib.cotocoa_message_column(handle, i).decode() for i in range(meta.column_count))
         self.dtype = np.dtype(_NAMES[meta.dtype])
-        self.array = np.asarray(self._storage) if 0 not in self.shape else np.empty(self.shape, self.dtype, order="F")
+        size = C.c_size_t()
+        question = lib.cotocoa_message_question(handle, C.byref(size))
+        self._question = C.string_at(question, size.value) if question else None
+        self.array = None
+        if not question:
+            self.array = np.asarray(self._storage) if 0 not in self.shape else np.empty(self.shape, self.dtype, order="F")
         self._ids = (-1, None)
         if self.columns:
             which = C.c_int()
@@ -311,7 +373,8 @@ class Message:
 
     def __setstate__(self, state):
         self.__dict__.update(state)
-        self.array.flags.writeable = False      # as where it came from
+        if self.array is not None:
+            self.array.flags.writeable = False      # as where it came from
 
     def __enter__(self):
         if not self._handle:
@@ -323,6 +386,12 @@ class Message:
             traceback.print_exception(exc_type, exc, tb)
             self._context._abort(f"processing step {self.step} of {self.port} failed: {exc_type.__name__}: {exc}")
         self.complete()
+
+    def reply(self, values):
+        """Give the value that a message of the kind "input" asks for."""
+        if self._context is None:
+            raise RuntimeError("reply needs the Context that received the message")
+        self._context.reply(self, values)
 
     def complete(self):
         if not self._handle:

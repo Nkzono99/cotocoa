@@ -110,7 +110,7 @@ connections:
 | `from` | 必須 | `プログラム名.ポート名` | 送信側。ポート名は、`define`・`send`・`submit` に渡す名前 |
 | `to` | 必須 | `プログラム名.ポート名` | 受信側。ポート名は、`receive`・`tasks` に渡す名前で、`message.port` で分かる |
 | `name` | `to` のポート名 | 名前 | 接続の名前。エラーメッセージと `message.name` に現れる。重複させない |
-| `kind` | `stream` | `stream`・`task` | 接続の種類。`submit` で依頼する接続は `task`（[計算をワーカーへ依頼する](TASKS.md)） |
+| `kind` | `stream` | `stream`・`task`・`input` | 接続の種類。`submit` で依頼する接続は `task`（[計算をワーカーへ依頼する](TASKS.md)）、受け手の値を計算に入れる接続は `input`（[下](#受け手の値を計算に入れる接続kind-input)） |
 | `delivery` | `all` | `all`・`latest` | 全件を届けるか、新しい値を優先するか（[受信が追いつかないとき](DELIVERY.md)） |
 | `buffer_slots` | `2` | 1〜4094 | 送信バッファのスロット数（[受信が追いつかないとき](DELIVERY.md#buffer_slotsを増やす)） |
 | `axes` | （下） | 名前のリスト | `send`・`submit` で送る配列の、各軸の名前 |
@@ -170,12 +170,31 @@ connections:
 
 最初の2つは `cotocoa check` で、あとの2つは実行したときに分かります。
 
+### 受け手の値を計算に入れる接続（kind: input）
+
+```yaml
+connections:
+  - from: model.e0         # 値を与えるプログラムと、provide に書いた名前
+    to: simulation.e0      # 値を使うプログラムと、define_input で登録した名前
+    kind: input
+    every: 10
+    ahead: 20
+```
+
+| 項目 | 既定値 | 書ける値 | 意味 |
+| --- | --- | --- | --- |
+| `every` | `1` | 1以上の整数 | 何ステップごとに新しい値にするか。値が変わるのは、`every` の倍数のステップ |
+| `ahead` | `0` | 0〜4000 | 何ステップ前に値を尋ねるか |
+
+この2つと、`from`・`to`・`name`・`kind` のほかは書けません。使い方は[受け手の値を計算に入れる](INPUTS.md)にあります。
+
 ### 接続を複数書くとき
 
 接続は、いくつでも並べて書けます。組み合わせ方と例は、
 [複数の配列・複数の相手とつなぐ](CONNECTIONS.md)で説明しています。決まりは次のとおりです。
 
-- 1つのプログラムは、送信側か受信側のどちらか一方にする。
+- 1つのプログラムは、送信側か受信側のどちらか一方にする。`kind: input` の接続では、`to` のプログラムが送信側、`from` が受信側になる。
+- `kind: input` の接続は、1つの `to` につき1本にする。
 - `programs` に書いたプログラムは、すべてどれかの接続に含める。
 - Taskの接続は、1つの送信ポートにつき宛先を1つにし、`delivery` を `all` にする。
 - `delivery: latest` の接続と `trigger` のある接続は、`buffer_slots` を2以上にする。
@@ -245,10 +264,11 @@ reduce max
 | `connection 名前` | `name`。省略できない |
 | `from プログラム ポート`・`to プログラム ポート` | `from`・`to`。`.` ではなく空白で区切る |
 | `task` | `kind: task` |
+| `input` | `kind: input`。続けて書けるのは `every N` と `ahead N` だけ。`from`・`to` の向きはYAMLと同じ |
 | `latest` | `delivery: latest` |
 | `slots N` | `buffer_slots` |
 | `axes 名前 ...`・`units 文字列`・`time_unit 文字列` | 同じ名前の項目 |
-| `every N`・`start N`・`stop N`・`sample N` | 同じ名前の項目 |
+| `every N`・`start N`・`stop N`・`sample N`・`ahead N` | 同じ名前の項目 |
 | `dtype float64`・`dtype float32` | `dtype` |
 | `select 名前 値` | `selection` の1点 |
 | `select 名前 下限 上限 [間隔]` | `selection` の範囲。軸や列ごとに1行 |

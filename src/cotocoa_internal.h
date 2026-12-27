@@ -18,7 +18,23 @@ typedef struct {
     double time;
     int64_t offset[3], shape[3], global_shape[3];
 } ctco_notice;
-typedef struct { int32_t connection, slot; int64_t sequence; } ctco_done;
+typedef struct { int32_t connection, slot; int64_t sequence; } ctco_done;     /* in front of the value, for an input */
+
+/* What a model has to know to answer one question: plain memory that any process of its program can use. */
+typedef struct {
+    int32_t dtype, ndim, parts, reserved;   /* parts: every rank gets its own part of the array; 0: rank 0 gets all of it */
+    int64_t shape[3];
+    char axes[3][64], units[64], time_unit[64];
+} ctco_wanted;
+struct cotocoa_question {
+    int64_t bytes;          /* of all this */
+    ctco_done done;
+    ctco_wanted wanted;
+    int64_t boxes[][6];     /* offset and shape of the part of every rank */
+};
+typedef struct ctco_input ctco_input;
+typedef struct ctco_reply ctco_reply;
+typedef struct ctco_early ctco_early;
 
 /* How the producer extracts the frames of a connection, as its consumer knows it. */
 typedef struct ctco_origin ctco_origin;
@@ -31,6 +47,7 @@ struct cotocoa_message {
     int completed, answered;    /* the sender knows that it may go on */
     ctco_notice notice;
     ctco_origin *origin;    /* frames only */
+    cotocoa_question *question; int replied;    /* inputs only */
 };
 
 /* In front of the data of a slot in shared memory: the sequence of the share that is
@@ -75,6 +92,8 @@ typedef struct {
     struct { char *data; size_t capacity; } *views;     /* consumer: the shared slots of each source rank */
     ctco_origin *origin;            /* and whether all ranks of the consumer know it */
     int described;
+    ctco_input *input;              /* producer */
+    cotocoa_question *question;     /* consumer: of the first one */
     int64_t passed;                 /* the last look at the arrivals that found one that is not all here */
 } ctco_route;
 
@@ -94,6 +113,10 @@ struct cotocoa_context {
     ctco_plan plan;
     ctco_route *routes;
     struct ctco_exports *exports;
+    char *spare; size_t spare_bytes;        /* for the next value that comes */
+    ctco_reply *replies;                    /* on their way */
+    ctco_early *early;                      /* values for steps that this rank has not come to */
+    int inputs_checked; char *input_ports;  /* names given to define_input: "a, b" */
     int role, program, rank, ranks, owns_mpi, ended, byes;
     int listeners;          /* ranks that receive: all, or only rank 0 */
     int alone;              /* receive_alone was called */
@@ -106,6 +129,7 @@ struct cotocoa_context {
     int held;
     ctco_arrival *arrivals; int arrival_count, arrival_capacity;    /* in the order of their notices */
     int64_t pass, passed[COTOCOA_MAX_PROGRAMS];                     /* looks at them, and the last that found one of a program */
+    int64_t asked[COTOCOA_MAX_PROGRAMS];                            /* the last that left a question of a program */
     int *busy[COTOCOA_MAX_PROGRAMS];    /* groups that work on a task of this rank */
     char *near[COTOCOA_MAX_PROGRAMS];   /* groups whose first rank can read the memory of this one */
     int probe;                          /* file by which the others find that out */
@@ -132,6 +156,8 @@ MPI_Datatype ctco_mpi_type(int dtype);
 int ctco_check_view(const char *name, const cotocoa_array_view *array, int any_size, cotocoa_error *error);
 /* The slot whose turn it is, after its previous content has been consumed. */
 int ctco_next_slot(cotocoa_context *ctx, int connection);
+/* Send what is held here and whose turn has come. */
+void ctco_pump(cotocoa_context *ctx);
 int ctco_slot_free(cotocoa_context *ctx, ctco_slot *slot);
 int ctco_reserve(cotocoa_context *ctx, int connection, int slot, size_t bytes);
 /* The data of a source rank's shared slot, with room for this many bytes. */
@@ -165,5 +191,14 @@ int ctco_next_frame(cotocoa_context *ctx, ctco_arrival *frame, int *news);
 /* On all its ranks; `frame` counts on rank 0. */
 void ctco_deliver_frame(cotocoa_context *ctx, const ctco_notice *notice, const ctco_arrival *frame, cotocoa_message *message);
 void ctco_origin_release(ctco_origin *origin);
+
+/* cotocoa_input.c */
+void ctco_receive_question(cotocoa_context *ctx, const ctco_notice *notice, cotocoa_message *message);
+void ctco_inputs_check_unused(cotocoa_context *ctx);
+void ctco_inputs_free(cotocoa_context *ctx);
+void ctco_replies_finish(cotocoa_context *ctx);
+void ctco_inputs_finish(cotocoa_context *ctx);
+/* Keep the value in `spare` for a step that this rank has not come to. */
+void ctco_keep_early(cotocoa_context *ctx, size_t bytes);
 #endif
 #endif

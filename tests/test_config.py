@@ -160,3 +160,22 @@ def test_task_groups(config):
     c["kind"] = "stream"
     with pytest.raises(ConfigError, match="several groups"):
         load_config(config)
+
+
+def test_inputs(config):
+    """The connection reads in the direction of the value; the program that takes it asks, and so is the one that sends."""
+    data = {'programs': {'sim': {}, 'model': {}}, 'connections': [
+        {'from': 'sim.phi', 'to': 'model.phi'}, {'from': 'model.e0', 'to': 'sim.e0', 'kind': 'input', 'every': 10, 'ahead': 20}]}
+    plan = load_config(data)
+    assert (plan.producers, plan.consumers) == (('sim',), ('model',))
+    assert plan.text().endswith('connection e0\nfrom model e0\nto sim e0\ninput\nevery 10\nahead 20\n')
+    for settings, reason in (
+            ({'ahead': -1}, 'ahead must be an integer from 0 to 4000'), ({'every': 0}, 'every must be'), ({'start': 3}, "unknown=\\['start'\\]"),
+            ({'from': 'other.e0'}, 'unknown program'), ({'kind': 'stream', 'every': 1}, 'cannot both send and receive|unknown')):
+        entry = {**data['connections'][1], **settings}
+        with pytest.raises(ConfigError, match=reason):
+            load_config({**data, 'connections': [data['connections'][0], entry]})
+    with pytest.raises(ConfigError, match='sim.e0: an input has one source'):
+        load_config({**data, 'connections': [*data['connections'], {**data['connections'][1], 'from': 'model.other', 'name': 'b'}]})
+    with pytest.raises(ConfigError, match='The one that takes an input counts as sending'):
+        load_config({**data, 'connections': [data['connections'][1], {'from': 'model.x', 'to': 'sim.x'}]})

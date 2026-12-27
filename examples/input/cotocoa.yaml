@@ -1,0 +1,14 @@
+programs:
+  rod:
+    command: ["../../build/rod"]
+    ranks: 2
+  thermostat:
+    command: ["python", "thermostat.py"]
+    ranks: 1
+connections:
+  - from: rod.temperature
+    to: thermostat.mean
+    reduce: mean
+  - from: thermostat.heater
+    to: rod.heater
+    kind: input

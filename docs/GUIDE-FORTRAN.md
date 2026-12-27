@@ -397,6 +397,9 @@ end if
 | `ctx%submit(name, array, ticket [, step] [, time] [, offset] [, global_shape] [, status])` | [Task](TASKS.md)を依頼する |
 | `ctx%submit_borrow(name, array, ticket [, step] [, time] [, offset] [, global_shape] [, status])` | Taskを[コピーせずに依頼する](BORROW.md) |
 | `ctx%flush([status])` | 渡したものがすべて完了するまで待つ |
+| `ctx%define_input(name, global_shape, offset, shape [, dtype] [, axes] [, units] [, time_unit] [, status])` | [受け手からもらう値](INPUTS.md)を登録する |
+| `ctx%input(name, values, given, step [, time] [, time_step] [, status])` | このステップの値を `values` に受け取る |
+| `message%reply(values [, status])` | 種類が `COTOCOA_INPUT` のメッセージに、[求められた値](INPUTS.md)を答える |
 | `ctx%receive(name, message, has_message [, status])` | メッセージを受け取る |
 | `ctx%next_task(name, message, has_task [, status])` | [Task](TASKS.md)を受け取る |
 | `message%copy_to(array [, status])` | 配列を取り出す |
