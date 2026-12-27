@@ -6,7 +6,7 @@ int main(int argc,char **argv)
 {
     if(argc!=2) return 2;
     cotocoa_context *ctx=NULL; cotocoa_error e={0};
-    if(cotocoa_open(argv[1],"tasks.yaml",&ctx,&e)) cotocoa_abort(ctx,&e);
+    if(cotocoa_open(argv[1],NULL,&ctx,&e)) cotocoa_abort(ctx,&e);
     if(!strcmp(argv[1],"producer")) {
         cotocoa_ticket *tickets[10];
         for(int step=0;step<10;++step) {

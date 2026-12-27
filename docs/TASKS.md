@@ -9,14 +9,14 @@
 ## Streamとの違い
 
 ```text
-  simulation                 Coupler               tracing  (ranks: 8, group_size: 2)
+  simulation (ranks: 2)              tracing (ranks: 8, group_size: 2)
 
-  submit("trace", a1) --->                    +--> group 0 (2 ranks)
-  submit("trace", a2) --->   task queue   ----+--> group 1 (2 ranks)
-  submit("trace", a3) --->                    +--> group 2 (2 ranks)
-  ...                                         +--> group 3 (2 ranks)
+  submit("trace", a1) ------------>  group 0 (2 ranks)
+  submit("trace", a2) ------------>  group 1 (2 ranks)
+  submit("trace", a3) ------------>  group 2 (2 ranks)
+  ...                                group 3 (2 ranks)
 
-                        each task goes to one idle group
+              each task goes to one free group
 ```
 
 | | Stream | Task |
@@ -24,7 +24,7 @@
 | 受信側の構成 | 全プロセスが1つのグループ | `group_size` プロセスごとのグループに分かれる |
 | 1件のメッセージが届く先 | そのグループ（＝全プロセス） | **空いているグループ1つ** |
 | 並行して処理される数 | 1件ずつ | グループの数まで |
-| 送信の呼び出し | `send` | `submit` |
+| 送信の呼び出し | `publish`・`send` | `submit` |
 | 送信側が得るもの | なし | **Ticket**（完了を確認するための控え） |
 
 受信側の1つのグループを、以下では **ワーカー** と呼びます。
@@ -37,7 +37,6 @@
 接続に `kind: task` を書き、受信側プログラムに `group_size` を書きます。
 
 ```yaml
-schema: 1
 programs:
   simulation:
     command: ["./simulation"]
@@ -47,21 +46,21 @@ programs:
     ranks: 8
     group_size: 2
 connections:
-  - name: trace_requests
-    from: simulation.trace
+  - from: simulation.trace
     to: tracing.trace
     kind: task
-    dtype: float64
-    shape: [3, 20]
-    global_shape: [3, 20]
     axes: [coordinate, seed]
+    buffer_slots: 4
 ```
 
 `ranks: 8`、`group_size: 2` は、「8プロセスを2プロセスずつに分け、4つのワーカーを作る」という意味です。
 `ranks` は `group_size` で割り切れる値にします。
 `group_size` を省略すると `ranks` と同じ値になり、ワーカーは1つだけになります。
 
-この構成に必要なMPIプロセスは、2 + 1（Coupler）+ 8 = 11 です。
+`buffer_slots` は、送信側の1プロセスが同時に出しておける依頼の数です。
+既定は2なので、**ワーカーの数以上**にしておくと、1プロセスの依頼だけでも全ワーカーを使えます。
+
+この構成に必要なMPIプロセスは、2 + 8 = 10 です。
 
 ## 依頼する側
 
@@ -103,6 +102,7 @@ cotocoa_ticket_release(ticket);
 ```
 
 `submit` は、`send` と同じく配列をコピーしてから戻ります。戻った後は配列を書き換えて構いません。
+配列の型と形は、依頼ごとに変わっても構いません。
 `step`・`time`・`offset` も `send` と同じように指定できます（`submit` では `step` を省略でき、省略時は0です）。
 
 ### Ticketの使い方
@@ -128,9 +128,16 @@ for ticket in tickets:
     ticket.wait()
 ```
 
-一度に出せる依頼の数には上限があります。
-完了していない依頼の数が `buffer_slots`（既定は2）に達していると、次の `submit` は最も古い依頼の完了を待ちます。
-多くの依頼を先に出しておきたい場合は、接続の `buffer_slots` を増やしてください。
+完了していない依頼の数が `buffer_slots` に達していると、次の `submit` は、どれか1つが完了するまで待ちます。
+
+### 依頼がワーカーへ渡るタイミング
+
+依頼をワーカーへ渡すのは、依頼した側のプロセスです。
+空いているワーカーがあれば、`submit` の中ですぐに渡します。
+すべてのワーカーが処理中なら、手元に置いておき、**次にCoToCoAを呼んだとき**（`submit`、Ticketの `test` や `wait`、`flush`、`close`）に渡します。
+
+依頼を出した後にCoToCoAを呼ばない長い計算をすると、ワーカーが空いても、残りの依頼は手元に残ったままです。
+計算の途中でときどき `ticket.test()` を呼ぶと、その時点で空いているワーカーへ渡されます。
 
 ## 処理する側（ワーカー）
 
@@ -197,6 +204,8 @@ for (;;) {
 
 - **結果は返らない。** Ticketで分かるのは、処理が完了したことだけです。
 - **完了の順序は決まっていない。** 複数のワーカーが並行して処理するので、先に出した依頼が先に終わるとは限りません。
+- **偏ることがある。** どのワーカーが空いているかは、送信側の各プロセスが自分の依頼だけを見て判断します。
+  複数のプロセスが依頼を出すと、同じワーカーに重なって順番待ちになることがあります。
 - **取り消しや再実行はできない。** 一度出した依頼は、必ずどれかのワーカーへ渡されます。ワーカーでエラーが起きた場合は、ジョブ全体が中断されます。
 - **1つの送信ポートの宛先は1つ。** Taskの接続は、同じ配列を複数の宛先へ送る形（[形B](CONNECTIONS.md#b-同じ配列を複数の相手へ送る)）にはできません。
 - **`delivery` は `all` のみ。** 依頼が飛ばされることはありません。

@@ -1,33 +1,68 @@
 # 分割された配列をまとめる（Assembler）
 
-[ドキュメント目次](README.md) ｜ 前提：[チュートリアル](TUTORIAL.md)・[しくみと用語](CONCEPTS.md)
+[ドキュメント目次](README.md) ｜ 前提：[しくみと用語](CONCEPTS.md)
 
-送信側が領域分割している場合、受信側には各プロセスの担当分が別々のメッセージとして届きます
-（[領域分割された配列の送り方](CONCEPTS.md#領域分割された配列の送り方)）。
+送信側が領域分割した配列を [`send`](CONCEPTS.md#sendで送った配列の届き方) で送ると、
+受信側には各プロセスの担当分が別々のメッセージとして届きます。
 **Assembler** は、同じステップのメッセージを集めて、全体領域の1つの配列にまとめる道具です。
 
+[`publish`](EXPORT.md) で渡した配列は、初めから1つにまとまって届くので、Assemblerは要りません。
+格子と担当分が計算の途中で変わらないなら、`publish` のほうが簡単です。
+Assemblerは、担当分の大きさがステップごとに変わる場合や、`send` のまま受信側だけでまとめたい場合に使います。
+
 ```text
- messages received                              assembled
+ messages received                           assembled
 
- step 1, source 0, offset [0,0,0]  --+
-                                     +-- push -->  Frame: step 1, shape [6,5,7]
- step 1, source 1, offset [3,0,0]  --+
+ step 1, source 0, offset [0,0]  --+
+                                   +-- push -->  Frame: step 1, shape [7,5]
+ step 1, source 1, offset [3,0]  --+
 
- step 2, source 1, offset [3,0,0]  --+
-                                     +-- push -->  Frame: step 2, shape [6,5,7]
- step 2, source 0, offset [0,0,0]  --+
+ step 2, source 1, offset [3,0]  --+
+                                   +-- push -->  Frame: step 2, shape [7,5]
+ step 2, source 0, offset [0,0]  --+
 ```
 
 受信したメッセージをAssemblerへ1件ずつ渡していくと（`push`）、
 あるステップの全プロセス分が揃った時点で、まとめた結果が返ります。この結果を **Frame** と呼びます。
+全体の大きさは、届いた配列の `offset` と形から決まります。
 
 Assemblerは受信側のプログラムの中だけで動く道具で、通信は行いません。
 メッセージの受信と完了通知は、これまでどおり利用者のコードで行います。
 
 ## Pythonで使う
 
-[チュートリアル](TUTORIAL.md)の例（1プロセスあたり `[3, 5, 7]`、全体 `[6, 5, 7]`）で、
-受信側を次のプログラムに置き換えると、全体領域の平均値を表示できます。
+2プロセスの送信側が、3行と4行に分けた 7×5 の配列を送る例です。
+
+設定ファイル（assemble.yaml）：
+
+```yaml
+programs:
+  producer:
+    command: ["python", "send_parts.py"]
+    ranks: 2
+  consumer:
+    command: ["python", "assemble.py"]
+    ranks: 1
+connections:
+  - from: producer.potential
+    to: consumer.potential
+```
+
+送信側（send_parts.py）：
+
+```python
+import numpy as np
+from cotocoa import Context
+
+with Context("producer") as ctx:
+    rank = ctx.comm.Get_rank()
+    rows, first = (3, 0) if rank == 0 else (4, 3)     # 担当する行の数と、先頭の行
+    for step in range(1, 11):
+        field = np.full((rows, 5), step + rank, dtype=np.float64)
+        ctx.send("potential", field, step=step, offset=(first, 0))
+```
+
+受信側（assemble.py）：
 
 ```python
 from cotocoa import Assembler, Context
@@ -38,17 +73,17 @@ with Context("consumer") as ctx:
             with message:
                 frame = assembler.push(message)
                 if frame is not None:
-                    print(frame.step, frame.array.shape, frame.array.mean())
+                    print(frame.step, frame.array.shape, frame.array[0, 0], frame.array[6, 4])
 ```
 
 ```text
-1 (6, 5, 7) 1.5
-2 (6, 5, 7) 2.5
+1 (7, 5) 1.0 2.0
+2 (7, 5) 2.0 3.0
 ...
-10 (6, 5, 7) 10.5
+10 (7, 5) 10.0 11.0
 ```
 
-- `assembler.push(message)` は、メッセージの配列を全体配列の該当位置へコピーします。
+- `assembler.push(message)` は、メッセージの配列をAssemblerの中へコピーします。
   そのステップがまだ揃っていなければ `None` を、揃えばFrameを返します。
 - `frame.array` が全体領域の配列、`frame.step` がステップ番号です。
   `frame.time` など、メッセージと同じ属性も使えます。
@@ -63,7 +98,7 @@ with Context("consumer") as ctx:
 ```fortran
 type(ctca_assembler) :: assembler
 type(ctca_message) :: message, frame
-real(c_double), allocatable :: global_field(:,:,:)
+real(c_double), allocatable :: whole(:, :)
 logical :: has_message, ready
 
 call assembler%open(10, 4096_c_int64_t)
@@ -75,8 +110,8 @@ do
   call message%complete()
 
   if (ready) then
-    call frame%copy_to(global_field)
-    print *, frame%step(), sum(global_field) / size(global_field)
+    call frame%copy_to(whole)
+    print *, frame%step(), sum(whole)/size(whole)
     call frame%release()
   end if
 end do
@@ -140,11 +175,15 @@ Assemblerは、次の条件を満たす接続で使えます。満たさない�
 
 | 条件 | 理由 |
 | --- | --- |
+| `send`（または `borrow`）で送った配列である | `publish` で渡した配列は、すでにまとまっている |
 | 接続が `kind: stream`、`delivery: all` である | `latest` ではプロセスごとに別のステップが届くことがあり、揃わない |
 | 各送信プロセスが、各ステップについて**ちょうど1件**送る | 同じ `step` のメッセージを、全プロセス分集めて1つのFrameにするため |
 | 各送信プロセスの `step` が、送るたびに**増えていく** | 同じステップの重複を検出するため |
 | 同じステップの配列が、全体領域を**すき間も重なりもなく**埋める | 欠けや重複のある配列を、黙って返さないため |
 | 同じステップの配列の `time` が一致する（すべて時刻なし、またはすべて同じ値） | 異なる時刻の配列を混ぜないため |
+
+配列の形は、プロセスごとに違っていても、ステップごとに変わっても構いません。
+`send` に `global_shape` を渡した場合は、同じステップの全プロセスで同じ値にします。全体がその大きさに満たなければエラーになります。
 
 1つのAssemblerが扱うのは、1つの接続です。
 複数の接続をまとめたい場合は、接続ごとにAssemblerを用意し、メッセージの `port` や `name` を見て渡し分けます。
@@ -165,8 +204,8 @@ Assemblerが使うメモリは、最大でおよそ `max_pending_steps × 全体
 ### max_frame_bytes
 
 全体配列の大きさ（要素数 × 1要素のバイト数）以上の値にします。
-チュートリアルの例では 6×5×7×8 = 1680 バイトなので、4096 を指定しています。
-設定の間違いで巨大な配列を確保してしまうのを防ぐための上限です。
+上の例では 7×5×8 = 280 バイトなので、4096 で足ります。
+`offset` の間違いなどで巨大な配列を確保してしまうのを防ぐための上限です。
 
 ### max_pending_steps
 
@@ -180,7 +219,7 @@ Assemblerが使うメモリは、最大でおよそ `max_pending_steps × 全体
 | 送信側のプログラム | ずれ | `max_pending_steps` の目安 |
 | --- | --- | --- |
 | 各ステップでプロセス間の通信（袖領域の交換など）を行う、通常の領域分割シミュレーション | プロセスは足並みを揃えて進むので、ずれは1ステップ程度 | 2（既定値） |
-| プロセス同士が通信せず、独立に進む（チュートリアルの例） | 制限がない | 送る全ステップ数。または下の方法で足並みを揃える |
+| プロセス同士が通信せず、独立に進む（上の例） | 制限がない | 送る全ステップ数。または下の方法で足並みを揃える |
 
 独立に進むプログラムで足並みを揃えるには、送信側で数ステップごとに
 「`flush` を呼び、続けて自分のコミュニケータで `MPI_Barrier` を呼ぶ」ようにします。

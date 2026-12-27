@@ -6,15 +6,8 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
-#include "ctca_internal.h"
 
 MPI_Comm CTCA_subcomm;
-static void (*adapter_wait_guard)(const char *, double);
-void ctca_set_wait_guard(void (*guard)(const char *, double)) { adapter_wait_guard=guard; }
-static int adapter_allocate_windows;
-void ctca_set_window_allocation(int enabled) { adapter_allocate_windows=enabled; }
-static void wait_tick(const char *operation,double started)
-{ if(adapter_wait_guard) adapter_wait_guard(operation,started); }
 
 #define MAX_TRANSFER_SIZE (1024*1024*1024)
 #define DEF_MAXNUMAREAS 10
@@ -118,10 +111,6 @@ static volatile int *cpl_wrkcomm_stat_table;
 static size_t *wrk_reqbuf;
 static int cpl_reqinfo_entry_mask = (1<<CPL_REQINFO_ENTRY_BITS)-1;
 
-int ctca_sync_area(int areaid)
-{
-    return MPI_Win_sync(areawin_table[areaid]);
-}
 static int areainfo_itemsize;
 static int reqcpl_req_itemsize;
 static int cplwrk_req_itemsize;
@@ -317,15 +306,11 @@ int CTCAR_init_detail(int numareas, int numreqs, int intparams)
 
     //  setup request status table
     size_byte = sizeof(int64_t) * req_maxreqs;
-    if (adapter_allocate_windows)
-        MPI_Win_allocate(size_byte, sizeof(int64_t), MPI_INFO_NULL, MPI_COMM_WORLD, &req_reqstat_table, &win_reqstat);
-    else
-        MPI_Alloc_mem(size_byte, MPI_INFO_NULL, &req_reqstat_table);
+    MPI_Alloc_mem(size_byte, MPI_INFO_NULL, &req_reqstat_table);
     for (i = 0; i < req_maxreqs; i++)
         req_reqstat_table[i] = REQSTAT_IDLE;
 
-    if (!adapter_allocate_windows)
-        MPI_Win_create((void *)req_reqstat_table, size_byte, sizeof(int64_t), MPI_INFO_NULL, MPI_COMM_WORLD, &win_reqstat);
+    MPI_Win_create((void *)req_reqstat_table, size_byte, sizeof(int64_t), MPI_INFO_NULL, MPI_COMM_WORLD, &win_reqstat);
     MPI_Win_lock_all(MPI_MODE_NOCHECK, win_reqstat);
 
     //  setup a buffer for outgoing request
@@ -387,13 +372,7 @@ int CTCAR_init()
     return CTCAR_init_detail(DEF_MAXNUMAREAS, DEF_REQ_NUMREQS, DEF_MAXINTPARAMS);
 }
 
-static int req_regarea_impl(void *base, void **allocated, size_t size, MPI_Aint size_byte, int unit, int type, int *areaid);
 int req_regarea(void *base, size_t size, MPI_Aint size_byte, int unit, int type, int *areaid)
-{
-    return req_regarea_impl(base, NULL, size, size_byte, unit, type, areaid);
-}
-
-static int req_regarea_impl(void *base, void **allocated, size_t size, MPI_Aint size_byte, int unit, int type, int *areaid)
 {
     char *areainfo_item;
     double t0;
@@ -404,10 +383,7 @@ static int req_regarea_impl(void *base, void **allocated, size_t size, MPI_Aint 
     areainfo_item = (char *)areainfo_table + areaidctr * areainfo_itemsize;
 
     //  Create a window for this area
-    if (allocated)
-        MPI_Win_allocate(size_byte, unit, MPI_INFO_NULL, MPI_COMM_WORLD, allocated, &(areawin_table[areaidctr]));
-    else
-        MPI_Win_create(base, size_byte, unit, MPI_INFO_NULL, MPI_COMM_WORLD, &(areawin_table[areaidctr]));
+    MPI_Win_create(base, size_byte, unit, MPI_INFO_NULL, MPI_COMM_WORLD, &(areawin_table[areaidctr]));
     MPI_Win_lock_all(MPI_MODE_NOCHECK, areawin_table[areaidctr]);
 
     //  Set and broadcast areainfo_table
@@ -425,16 +401,6 @@ static int req_regarea_impl(void *base, void **allocated, size_t size, MPI_Aint 
         prof_req_times[PROF_REQ_REGAREA] += MPI_Wtime() - t0;
 
     return 0;
-}
-
-int ctca_regarea_allocate(size_t size, int unit, int integer_type, void **base, int *areaid)
-{
-    int type = unit == 8 ? AREA_REAL8 : (integer_type ? AREA_INT : AREA_REAL4);
-    if (myrole != ROLE_REQ || !adapter_allocate_windows || (unit != 4 && unit != 8)) {
-        fprintf(stderr, "%d : ctca_regarea_allocate() : ERROR : wrong role, mode or unit\n", world_myrank);
-        MPI_Abort(MPI_COMM_WORLD, 0);
-    }
-    return req_regarea_impl(NULL, base, size, (MPI_Aint)size * unit, unit, type, areaid);
 }
 
 int CTCAR_regarea_int(int *base, size_t size, int *areaid)
@@ -506,12 +472,6 @@ int req_sendreq(int *intparams, int numintparams, void *data, size_t datasize, i
         senddata(data, datasize, rank_cpl, TAG_DAT, MPI_COMM_WORLD);
 
     //  wait for a reply from the coupler
-    double reply_started=MPI_Wtime();
-    int reply_ready=0;
-    while(!reply_ready) {
-        MPI_Iprobe(rank_cpl,TAG_REP,MPI_COMM_WORLD,&reply_ready,MPI_STATUS_IGNORE);
-        if(!reply_ready) wait_tick("coupler-ack",reply_started);
-    }
     MPI_Recv(&reply, 1, MPI_INT, rank_cpl, TAG_REP, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
 
     return 0;
@@ -537,10 +497,19 @@ int CTCAR_sendreq(int *intparams, int numintparams)
     return 0;
 }
 
+/* The program's own reads and writes of its areas, and those of the workers, become
+ * visible to each other. */
+static void sync_areas(void)
+{
+    for (int i = 0; i < areaidctr; i++)
+        MPI_Win_sync(areawin_table[i]);
+}
+
 int find_reqentry()
 {
     int i, ret;
 
+    sync_areas();
     MPI_Win_sync(win_reqstat);
     ret = -1;
     for (i = 0; i < req_maxreqs; i++)
@@ -778,7 +747,6 @@ int CTCAR_wait(int64_t hdl)
         MPI_Abort(MPI_COMM_WORLD, 0);
     }
 
-    double guard_started=MPI_Wtime();
     do {
         MPI_Iprobe(MPI_ANY_SOURCE, MPI_ANY_TAG, MPI_COMM_WORLD, &f, MPI_STATUS_IGNORE);
         MPI_Win_sync(win_reqstat);
@@ -788,8 +756,8 @@ int CTCAR_wait(int64_t hdl)
                 flag = 0;
                 break;
             }
-        if(!flag) wait_tick("ticket-completion",guard_started);
     } while (flag == 0);
+    sync_areas();
 
     if (prof_flag == 1) 
         prof_req_times[PROF_REQ_WAIT] += MPI_Wtime() - t0;
@@ -818,6 +786,8 @@ int CTCAR_test(int64_t hdl)
             flag = 0;
             break;
         }
+    if (flag)
+        sync_areas();
 
     if (prof_flag == 1) 
         prof_req_times[PROF_REQ_TEST] += MPI_Wtime() - t0;
@@ -904,8 +874,7 @@ int CTCAR_finalize()
     }
 
     free_common_tables();
-    if (!adapter_allocate_windows)   /* MPI_Win_free released an allocated table */
-        MPI_Free_mem((void *)req_reqstat_table);
+    MPI_Free_mem((void *)req_reqstat_table);
     free(req_reqbuf);
     free(req_wrkmaster_table);
 
@@ -1117,11 +1086,7 @@ int CTCAC_init_detail(int numareas, int numreqs, int intparams, size_t bufslotsz
 
     //  Attend win_create for request status table on requesters
     size_byte = 0;
-    if (adapter_allocate_windows) {
-        void *unused;
-        MPI_Win_allocate(size_byte, sizeof(int64_t), MPI_INFO_NULL, MPI_COMM_WORLD, &unused, &win_reqstat);
-    } else
-        MPI_Win_create(0, size_byte, sizeof(int64_t), MPI_INFO_NULL, MPI_COMM_WORLD, &win_reqstat);
+    MPI_Win_create(0, size_byte, sizeof(int64_t), MPI_INFO_NULL, MPI_COMM_WORLD, &win_reqstat);
     MPI_Win_lock_all(MPI_MODE_NOCHECK, win_reqstat);
 
     //  setup a buffer for incomming requests
@@ -1340,11 +1305,7 @@ int cpl_regarea(int *areaid)
 
     //  Create a window for this area
     size_byte = 0;
-    if (adapter_allocate_windows) {
-        void *unused;
-        MPI_Win_allocate(size_byte, 4, MPI_INFO_NULL, MPI_COMM_WORLD, &unused, &(areawin_table[areaidctr]));
-    } else
-        MPI_Win_create(&val, size_byte, 4, MPI_INFO_NULL, MPI_COMM_WORLD, &(areawin_table[areaidctr]));
+    MPI_Win_create(&val, size_byte, 4, MPI_INFO_NULL, MPI_COMM_WORLD, &(areawin_table[areaidctr]));
     MPI_Win_lock_all(MPI_MODE_NOCHECK, areawin_table[areaidctr]);
 
     //  Get areainfo
@@ -1495,32 +1456,6 @@ int cpl_progress()
     return 0;
 }
 
-int ctca_drop_queued(int connection, int source_rank)
-{
-    int dropped = 0;
-    if (myrole != ROLE_CPL || source_rank < 0 || source_rank >= numrequesters)
-        MPI_Abort(MPI_COMM_WORLD, 1);
-    int target = requesterid_table[source_rank];
-    for (int i = 0; i < cpl_reqq_tail; ++i) {
-        char *item = (char *)cpl_reqq + i * cplwrk_req_itemsize;
-        if (CPLWRK_REQ_PROGID(item) < 0 || CPLWRK_REQ_FROMRANK(item) != target ||
-            CPLWRK_REQ_INTPARAMNUM(item) < 3 || CPLWRK_REQ_DATASIZE(item) != 0)
-            continue;
-        int *params = (int *)(item + CPLWRK_REQ_SIZE);
-        int entry = CPLWRK_REQ_ENTRY(item);
-        if (params[2] != connection || entry < 0)
-            continue;
-        int64_t idle = REQSTAT_IDLE;
-        MPI_Put(&idle, sizeof(idle), MPI_BYTE, target, entry,
-                sizeof(idle), MPI_BYTE, win_reqstat);
-        MPI_Win_flush(target, win_reqstat);
-        CPLWRK_REQ_PROGID(item) = -1;
-        ++dropped;
-    }
-    cpl_progress();
-    return dropped;
-}
-
 int cpl_pollreq(int *reqinfo, int *fromrank, int *intparam, int intparamnum, void *data, size_t datasz)
 {
     MPI_Status stat;
@@ -1532,9 +1467,7 @@ int cpl_pollreq(int *reqinfo, int *fromrank, int *intparam, int intparamnum, voi
     if (prof_flag == 1)
         t0 = MPI_Wtime();
 
-    double guard_started=MPI_Wtime();
     while (1) {
-        wait_tick("coupler-poll",guard_started);
         cpl_progress();
 
         numpendingwrks = 0;
@@ -2110,11 +2043,7 @@ int CTCAW_init_detail(int progid, int procspercomm, int numareas, int intparams)
 
     //  attend window creation for request status
     size_byte = 0;
-    if (adapter_allocate_windows) {
-        void *unused;
-        MPI_Win_allocate(size_byte, sizeof(int64_t), MPI_INFO_NULL, MPI_COMM_WORLD, &unused, &win_reqstat);
-    } else
-        MPI_Win_create(NULL, size_byte, sizeof(int64_t), MPI_INFO_NULL, MPI_COMM_WORLD, &win_reqstat);
+    MPI_Win_create(NULL, size_byte, sizeof(int64_t), MPI_INFO_NULL, MPI_COMM_WORLD, &win_reqstat);
     MPI_Win_lock_all(MPI_MODE_NOCHECK, win_reqstat);
 
     //  attend gathering information of workers
@@ -2176,11 +2105,7 @@ int wrk_regarea(int *areaid)
 
     //  Create a window for this area
     size_byte = 0;
-    if (adapter_allocate_windows) {
-        void *unused;
-        MPI_Win_allocate(size_byte, 4, MPI_INFO_NULL, MPI_COMM_WORLD, &unused, &(areawin_table[areaidctr]));
-    } else
-        MPI_Win_create(&val, size_byte, 4, MPI_INFO_NULL, MPI_COMM_WORLD, &(areawin_table[areaidctr]));
+    MPI_Win_create(&val, size_byte, 4, MPI_INFO_NULL, MPI_COMM_WORLD, &(areawin_table[areaidctr]));
     MPI_Win_lock_all(MPI_MODE_NOCHECK, areawin_table[areaidctr]);
 
     //  Get areainfo
@@ -2269,12 +2194,7 @@ int wrk_pollreq(int *fromrank, int *intparam, int intparamnum, void *data, size_
     MPI_Comm_rank(CTCA_subcomm, &submyrank);
 
     if (submyrank == 0) {
-        double guard_started=MPI_Wtime();
-        int ready=0;
-        while(!ready) {
-            MPI_Iprobe(rank_cpl,MPI_ANY_TAG,MPI_COMM_WORLD,&ready,&stat);
-            if(!ready) wait_tick("worker-poll",guard_started);
-        }
+        MPI_Probe(rank_cpl, MPI_ANY_TAG, MPI_COMM_WORLD, &stat);
         switch (stat.MPI_TAG) {
         case TAG_REQ:
             MPI_Get_count(&stat, MPI_BYTE, &reqsize);

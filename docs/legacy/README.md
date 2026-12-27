@@ -11,12 +11,12 @@
 | | 高水準API | 従来API（このディレクトリ） |
 | --- | --- | --- |
 | ヘッダー・モジュール | `cotocoa.h`、Fortran `cotocoa`、Python `cotocoa` | `ctca.h`、Fortran `ctca`、Python `ctca4py` |
-| Coupler | 付属のものを使う | 利用者が書く |
+| Coupler | 要らない | 利用者が書く |
 | 構成の指定 | YAMLの設定ファイル | 各プログラムの初期化の引数 |
 | 起動 | `cotocoa run` | `mpiexec` などを利用者が直接呼ぶ |
 | Workerから結果を返す | できない | Requesterが公開した共有領域へ書き込める |
 
-高水準APIに付属するCoupler（`cotocoa-coupler`）は、従来APIの依頼を扱えません。
+高水準APIにはCouplerがなく、従来APIの依頼を扱えません。
 従来APIのRequesterとWorkerは、従来APIで書いたCouplerと組み合わせてください。
 
 ## 3つの役割

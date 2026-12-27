@@ -10,16 +10,15 @@ program coupling
   integer :: rank, ierr, step, i, j, k, count, source, world_size, group_size, source_ranks, steps
   integer(c_int64_t) :: offset(3)
   logical :: available, borrowed, finalized
-  character(len=1024) :: name, config, env
+  character(len=1024) :: name, env
   call get_command_argument(1, name)
-  call get_command_argument(2, config)
   call get_environment_variable('COTOCOA_TEST_BORROWED', env, status=ierr)
   borrowed = ierr == 0
   if (borrowed) call MPI_Init(ierr)
   steps = 100
   call get_environment_variable('COTOCOA_TEST_STEPS', env, status=ierr)
   if (ierr == 0) read(env,*) steps
-  call ctx%open(trim(name), config=trim(config))
+  call ctx%open(trim(name))
   call MPI_Comm_rank(ctx%comm(), rank, ierr)
   if (trim(name) == 'producer') then
     do step = 1, steps
@@ -32,14 +31,15 @@ program coupling
       end do
       offset = [int(rank*3,c_int64_t), 0_c_int64_t, 0_c_int64_t]
       call ctx%send('field', field, step=int(step,c_int64_t), &
-                    time=step*0.01_c_double, offset=offset)
+                    time=step*0.01_c_double, offset=offset, &
+                    global_shape=[6_c_int64_t, 5_c_int64_t, 7_c_int64_t])
       field = 0.0_c_double
     end do
     call ctx%flush()
   else
     call MPI_Comm_size(MPI_COMM_WORLD, world_size, ierr)
     call MPI_Comm_size(ctx%comm(), group_size, ierr)
-    source_ranks = world_size-group_size-1
+    source_ranks = world_size-group_size
     count = 0
     do
       call ctx%receive('field', message, has_message=available)
@@ -53,6 +53,7 @@ program coupling
       call require(message%has_time() .and. message%time() == message%step()*0.01_c_double, 'time')
       call require(message%units() == 'V' .and. message%time_unit() == 's', 'units')
       call require(all(message%axes() == ['x','y','z']), 'axes')
+      call require(message%source_port() == 'field' .and. message%reduce() == '', 'source port')
       do k=1,7
         do j=1,5
           do i=1,3

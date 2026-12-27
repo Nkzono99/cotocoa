@@ -12,10 +12,10 @@ program multiplex
   type(ctca_context) :: ctx
   type(ctca_message) :: message
   type(ctca_ticket) :: tickets(9,8),copied
-  integer :: rank,world,ierr,step,count,code,i,j
+  integer :: rank,world,ranks,ierr,step,count,code,i,j
   integer(c_int64_t), allocatable :: global(:)
   logical :: task,available,done
-  character(len=1024) :: name,config,env
+  character(len=1024) :: name, env
   interface
     function usleep(microseconds) bind(c,name='usleep') result(rc)
       import
@@ -24,12 +24,12 @@ program multiplex
     end function
   end interface
   call get_command_argument(1,name)
-  call get_command_argument(2,config)
   call get_environment_variable('COTOCOA_TEST_TASK',env,status=ierr)
   task=ierr==0
-  call ctx%open(trim(name),config=trim(config))
+  call ctx%open(trim(name))
   call MPI_Comm_rank(ctx%comm(),rank,ierr)
   call MPI_Comm_rank(MPI_COMM_WORLD,world,ierr)
+  call MPI_Comm_size(ctx%comm(),ranks,ierr)
   if(index(trim(name),'producer')==1) then
     do step=1,8
 '''
@@ -120,7 +120,7 @@ contains
     integer, intent(in) :: frame_step
     type(ctca_ticket), intent(inout) :: ticket
     {declaration} :: field({sizes})
-    integer(c_int64_t) :: offset({ndim})
+    integer(c_int64_t) :: offset({ndim}),whole({ndim})
     integer :: base,source_rank,i,j,k
     base=1000000
     if(trim(name)=='producer2') base=2000000
@@ -128,10 +128,12 @@ contains
 {loops}        field({at})={value}
 {ends}    offset=0_c_int64_t
     offset(1)=rank*3_c_int64_t
+    whole=shape(field)
+    whole(1)=3_c_int64_t*ranks
     if(task) then
-      call ctx%submit('field_{dtype}_{ndim}',field,ticket,step=int(frame_step,c_int64_t),offset=offset)
+      call ctx%submit('field_{dtype}_{ndim}',field,ticket,step=int(frame_step,c_int64_t),offset=offset,global_shape=whole)
     else
-      call ctx%send('field_{dtype}_{ndim}',field,step=int(frame_step,c_int64_t),offset=offset)
+      call ctx%send('field_{dtype}_{ndim}',field,step=int(frame_step,c_int64_t),offset=offset,global_shape=whole)
     end if
     field=0
   end subroutine

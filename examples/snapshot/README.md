@@ -1,25 +1,29 @@
-# 例：配列を送受信する
+# 例：各プロセスの配列を送る
 
-2プロセスの送信側が、電位に見立てた3次元配列を10ステップ分送り、1プロセスの受信側が平均値を表示します。
-[チュートリアル](../../docs/TUTORIAL.md)で、この例の設定とコードを1つずつ説明しています。
+2プロセスの送信側が、電位に見立てた3次元配列を10ステップ分 `send` で送り、1プロセスの受信側が平均値を表示します。
+配列は、プロセスごとに別々のメッセージとして届きます
+（[届き方](../../docs/CONCEPTS.md#sendで送った配列の届き方)）。
+
+シミュレーションの場を1つにまとめて取り出したいときは、
+[計算中のデータを取り出す](../../docs/EXPORT.md)の `publish` を使ってください。
 
 ```text
   producer rank 0  (shape [3,5,7], offset [0,0,0]) --+
-                                                     +--> Coupler --> consumer rank 0
+                                                     +-->  consumer rank 0
   producer rank 1  (shape [3,5,7], offset [3,0,0]) --+
 ```
 
 ## 実行する
 
 [インストール](../../docs/INSTALL.md)を終えた後、リポジトリの直下から実行します。
-必要なMPIプロセスは、送信側2 + Coupler 1 + 受信側1 = **4** です。
+必要なMPIプロセスは、送信側2 + 受信側1 = **3** です。
 
 ```sh
 .venv/bin/cotocoa check examples/snapshot/cotocoa.yaml
 .venv/bin/cotocoa run examples/snapshot/cotocoa.yaml --launcher mpiexec
 ```
 
-Slurmでは、4プロセス以上を確保したジョブの中で、`--launcher slurm` に替えて1回だけ実行します。
+Slurmでは、3プロセス以上を確保したジョブの中で、`--launcher slurm` に替えて1回だけ実行します。
 KUDPC用のジョブスクリプトは [kudpc.sbatch](kudpc.sbatch) です（`sbatch -p キュー名 examples/snapshot/kudpc.sbatch`）。
 
 受信側は、合計20件（2プロセス × 10ステップ）のメッセージを受け取ります。
@@ -37,8 +41,13 @@ KUDPC用のジョブスクリプトは [kudpc.sbatch](kudpc.sbatch) です（`sb
 | [kudpc.sbatch](kudpc.sbatch) | KUDPC用のジョブスクリプト |
 
 どのプログラムも、引数が `producer` なら送信側、`consumer` なら受信側として動きます。
-設定ファイルの `command` を書き換えると、言語の組み合わせを変えられます
-（[チュートリアルの表](../../docs/TUTORIAL.md#6-受信側をpythonに替える)）。
+設定ファイルの `command` を次の表から選ぶと、言語の組み合わせを変えられます。
 
-2プロセス分の配列を全体領域 `[6, 5, 7]` の1つの配列にまとめる方法は、
+| 言語 | `producer` の `command` | `consumer` の `command` |
+| --- | --- | --- |
+| Fortran | `["../../build/snapshot_fortran", "producer"]` | `["../../build/snapshot_fortran", "consumer"]` |
+| C | `["../../build/snapshot_c", "producer"]` | `["../../build/snapshot_c", "consumer"]` |
+| Python | `["../../.venv/bin/python", "python.py", "producer"]` | `["../../.venv/bin/python", "python.py", "consumer"]` |
+
+2プロセス分の配列を、受信側で1つの配列にまとめる方法は、
 [分割された配列をまとめる](../../docs/ASSEMBLY.md)にあります。

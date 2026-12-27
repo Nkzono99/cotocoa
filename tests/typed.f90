@@ -11,9 +11,8 @@ program typed
   type(ctca_message) :: frame
   logical :: assemble
   integer :: dtype, ndim, rank, ierr, loan
-  character(len=1024) :: name, config, env
+  character(len=1024) :: name, env
   call get_command_argument(1,name)
-  call get_command_argument(2,config)
   call get_environment_variable('COTOCOA_TEST_DTYPE',env)
   read(env,*) dtype
   call get_environment_variable('COTOCOA_TEST_NDIM',env)
@@ -23,7 +22,7 @@ program typed
   if (ierr==0) read(env,*) loan
   call get_environment_variable('COTOCOA_TEST_ASSEMBLE',env,status=ierr)
   assemble=ierr==0
-  call ctx%open(trim(name),config=trim(config))
+  call ctx%open(trim(name))
   call MPI_Comm_rank(ctx%comm(),rank,ierr)
   select case(dtype*10+ndim)
   case(11)

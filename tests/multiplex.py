@@ -5,9 +5,9 @@ import numpy as np
 from cotocoa import Context
 
 task=bool(os.environ.get('COTOCOA_TEST_TASK'))
-name,config=sys.argv[1:]
+name = sys.argv[1]
 tickets=[]
-with Context(name,config=config) as ctx:
+with Context(name) as ctx:
     if name.startswith('producer'):
         base=2000000 if name=='producer2' else 1000000
         rank=ctx.comm.Get_rank()
@@ -17,7 +17,8 @@ with Context(name,config=config) as ctx:
                     grid=np.indices((3,5,7)[:ndim])
                     field=np.asarray(base+rank*100000+step*1000+
                                      sum(grid[d]*[100,10,1][d] for d in range(ndim)),dtype=dtype)
-                    kwargs={'step':step,'offset':(rank*3,*((0,)*(ndim-1)))}
+                    kwargs={'step':step,'offset':(rank*3,*((0,)*(ndim-1))),
+                            'global_shape':(3*ctx.comm.Get_size(),*field.shape[1:])}
                     if task:
                         ticket=ctx.submit(f'field_{code}_{ndim}',field,**kwargs)
                         ticket.test()

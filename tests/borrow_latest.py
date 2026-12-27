@@ -5,8 +5,8 @@ import weakref
 import numpy as np
 from cotocoa import Context
 
-name,config=sys.argv[1:]
-with Context(name,config=config) as ctx:
+name = sys.argv[1]
+with Context(name) as ctx:
     if name=='producer':
         refs=[]
         for step in range(1,51):
@@ -25,7 +25,7 @@ with Context(name,config=config) as ctx:
         for message in ctx.receive('field'):
             with message:
                 np.testing.assert_array_equal(message.array,message.step*1000+message.source_rank*100+np.arange(3))
-                assert message.mode=='borrow' and message.delivery=='latest'
+                assert message.delivery=='latest'
                 assert message.step>last[message.source_rank]
                 last[message.source_rank]=message.step
                 time.sleep(0.03)

@@ -2,21 +2,20 @@
 
 [ドキュメント目次](README.md) ｜ ほかの言語：[Fortran](GUIDE-FORTRAN.md)・[C](GUIDE-C.md)
 
-Pythonのプログラムから配列を送る方法と、受け取る方法を説明します。
-[チュートリアル](TUTORIAL.md)を済ませ、[しくみと用語](CONCEPTS.md)に目を通していることを前提にします。
+Pythonのプログラムで配列を受け取る方法と、渡す方法を説明します。
+[チュートリアル](TUTORIAL.md)を済ませ、[計算中のデータを取り出す](EXPORT.md)に目を通していることを前提にします。
 
 このページの例は、[Fortran](GUIDE-FORTRAN.md)・[C](GUIDE-C.md)のガイドと同じ構成です。
 送信側と受信側を別の言語で書く場合は、それぞれの言語のページの該当部分を組み合わせてください。
 
-## 例：simulationからanalysisへ電位を送る
+## 例：simulationからanalysisへ電位を渡す
 
-2プロセスで動く `simulation` が、領域をx方向に2分割した電位（1プロセスあたり16×8）を5ステップ分送り、
-1プロセスの `analysis` が受け取って平均値を表示します。
+2プロセスで動く `simulation` が、領域をx方向に2分割した電位（1プロセスあたり16×8）を5ステップ計算し、
+1プロセスの `analysis` が、全体（32×8）の電位と、最大値を受け取って表示します。
 
 ### 設定ファイル（cotocoa.yaml）
 
 ```yaml
-schema: 1
 programs:
   simulation:
     command: ["python", "simulation.py"]
@@ -25,15 +24,11 @@ programs:
     command: ["python", "analysis.py"]
     ranks: 1
 connections:
-  - name: potential
-    from: simulation.potential
+  - from: simulation.potential
     to: analysis.potential
-    dtype: float64
-    shape: [16, 8]
-    global_shape: [32, 8]
-    axes: [x, y]
-    units: V
-    time_unit: s
+  - from: simulation.potential
+    to: analysis.peak
+    reduce: max
 ```
 
 `command` の `python` には、`cotocoa` パッケージを入れたPythonを指定します。
@@ -48,14 +43,18 @@ import numpy as np
 from cotocoa import Context
 
 with Context("simulation") as ctx:
-    rank = ctx.comm.Get_rank()
+    rank, ranks = ctx.comm.Get_rank(), ctx.comm.Get_size()
+
+    # 全体の格子と、このプロセスの担当分（先頭と大きさ）
+    ctx.define("potential", (16 * ranks, 8), offset=(16 * rank, 0), shape=(16, 8),
+               axes=("x", "y"), units="V", time_unit="s")
 
     for step in range(1, 6):
         # ここで本来の計算を行う。この例では step + 0.1*rank で埋める。
         potential = np.full((16, 8), step + 0.1 * rank)
 
-        ctx.send("potential", potential,
-                 step=step, time=0.5 * step, offset=(16 * rank, 0))
+        if ctx.wants("potential", step):
+            ctx.publish("potential", potential, step=step, time=0.5 * step, offset=(16 * rank, 0))
 ```
 
 ### 受信側（analysis.py）
@@ -64,38 +63,38 @@ with Context("simulation") as ctx:
 from cotocoa import Context
 
 with Context("analysis") as ctx:
-    for message in ctx.receive("potential"):
+    for message in ctx.receive():
         with message:
-            mean = message.array.mean()
-            print(f"step={message.step} source={message.source_rank} "
-                  f"offset={message.offset[0]} mean={mean:.3f}")
+            if message.port == "potential":
+                nx, ny = message.array.shape
+                print(f"step={message.step} shape={nx}x{ny} mean={message.array.mean():.3f}")
+            elif message.port == "peak":
+                print(f"step={message.step} peak={message.array[0]:.3f}")
 ```
 
 ### 実行する
 
 2つのスクリプトと `cotocoa.yaml` を同じディレクトリに置いて実行します。
-必要なMPIプロセスは 2 + 1（Coupler）+ 1 = 4 です。
+必要なMPIプロセスは 2 + 1 = 3 です。
 
 ```sh
 cotocoa run cotocoa.yaml --launcher mpiexec
 ```
 
-Slurmでは、4プロセス以上を確保したジョブの中で `--launcher slurm` を指定します。
+Slurmでは、3プロセス以上を確保したジョブの中で `--launcher slurm` を指定します。
 詳しくは[起動と実行状態の確認](RUNNING.md)を参照してください。
 
 ```text
-step=1 source=0 offset=0 mean=1.000
-step=1 source=1 offset=16 mean=1.100
-step=2 source=0 offset=0 mean=2.000
-step=2 source=1 offset=16 mean=2.100
+step=1 shape=32x8 mean=1.050
+step=1 peak=1.100
+step=2 shape=32x8 mean=2.050
+step=2 peak=2.100
 ...
-step=5 source=1 offset=16 mean=5.100
+step=5 peak=5.100
 ```
 
-`source=0` と `source=1` の行が入り混じる順序は、実行ごとに変わります。
-
 スクリプトは、`python simulation.py` のように単独では実行できません。
-相手のプログラムやCouplerと一緒に、`cotocoa run` から起動してください。
+相手のプログラムと一緒に、`cotocoa run` から起動してください。
 
 ## Context
 
@@ -109,7 +108,7 @@ with Context("simulation") as ctx:
 `Context` の引数は、設定ファイルの `programs` に書いた自分の名前です。
 `with` ブロックに入るとContextが開き、抜けると閉じます。
 
-`with` ブロックの中で例外が発生すると、エラーを表示して**ジョブ全体を中断**します。
+`with` ブロックの中で例外が発生すると、トレースバックを表示してから、**ジョブ全体を中断**します。
 1つのプログラムだけが黙って終了すると、相手のプログラムが待ち続けてしまうためです。
 
 `ctx.comm` は、自分のプログラムのプロセスだけを含むmpi4pyのコミュニケータです。
@@ -117,52 +116,8 @@ with Context("simulation") as ctx:
 mpi4pyで並列計算をする場合は、`MPI.COMM_WORLD` ではなく `ctx.comm` を使ってください
 （[理由](CONCEPTS.md#自分の計算には-ctxcomm-を使う)）。
 
-`Context("simulation", config="...")` の `config` は、通常は省略します。
-この引数が使われるのは、[`cotocoa run` を使わずに起動](RUNNING.md#cotocoa-runを使わずに起動する)し、
-かつ環境変数 `COTOCOA_MANIFEST` を設定しない場合だけで、そのときはmanifestのパスを渡します。
-
-## 送信する
-
-```text
-ctx.send(name, array, *, step, time=None, offset=None)
-```
-
-| 引数 | 必須 | 意味 |
-| --- | --- | --- |
-| `name` | 必須 | 自分の送信ポート名 |
-| `array` | 必須 | 送るNumPy配列（1〜3次元）。型と形状は、接続の `dtype`・`shape` と一致させる |
-| `step` | 必須 | この配列に付ける整数の番号。受信側へそのまま伝わる |
-| `time` | 省略可 | 物理時刻。省略すると「時刻なし」として届く |
-| `offset` | 省略可 | 全体領域の中での開始位置（0始まり）。省略時はすべて0 |
-
-`step`・`time`・`offset` は、キーワード引数で指定します。
-
-### 配列の型に注意する
-
-`array` は、`dtype` が `float64`・`float32`・`int32` のいずれかのNumPy配列でなければなりません。
-**型は自動では変換されません。** 次のような場合はエラーになります。
-
-| 渡したもの | 理由 |
-| --- | --- |
-| Pythonのリスト | NumPy配列ではない |
-| `np.arange(10)` | 整数の既定の型は `int64` |
-| 接続が `float32` なのに `np.zeros(...)` | `np.zeros` の既定の型は `float64` |
-
-型が合わないときは、送る前に変換します。
-
-```python
-field = np.asarray(values, dtype=np.float64)
-ctx.send("potential", field, step=10)
-```
-
-スライス（`field[::2]` など）や転置した配列も、そのまま渡せます。
-
-`send` は配列をコピーしてから戻ります。戻った後は、配列を書き換えて構いません。
-
-送信バッファがいっぱいのとき、`send` は受信側の完了通知を待ちます（[しくみ](CONCEPTS.md#1回の送受信で起きること)）。
-
-送ったものがすべて受信側で処理されるまで待ちたいときは、`ctx.flush()` を呼びます。
-`with` ブロックを抜けるときも、同じように待ってから終了します。
+`Context("simulation", config=...)` の `config` は、[`cotocoa run` を使わずに起動する](RUNNING.md#プログラムが設定を持つ)ときに使います。
+設定ファイルのパス、または同じ内容の辞書を渡します。`cotocoa run` で起動したときは、`cotocoa run` に渡した設定が使われます。
 
 ## 受信する
 
@@ -194,12 +149,15 @@ for message in ctx.receive("potential"):
 | 属性 | 内容 |
 | --- | --- |
 | `message.array` | 届いた配列（NumPy配列、読み取り専用） |
-| `message.step` | 送信側が付けたステップ番号 |
-| `message.time` | 時刻。付いていなければ `None` |
-| `message.offset` | 全体領域の中での開始位置（タプル、0始まり） |
-| `message.shape`・`message.global_shape` | 届いた配列の形状、全体領域の形状（タプル） |
-| `message.source_rank` | 送信側プログラムの何番目のプロセスが送ったか（0始まり） |
-| `message.source`・`message.port` | 送信側のプログラム名、受信ポート名 |
+| `message.step`・`message.time` | ステップ番号と時刻。時刻が付いていなければ `None` |
+| `message.port`・`message.source`・`message.source_port` | 受信ポート名、送信側のプログラム名とポート名 |
+| `message.reduce` | 設定の `reduce` のまとめ方（`"max"` など）。無ければ `None` |
+| `message.axes`・`message.units` | 配列の各軸の名前、値の単位 |
+| `message.coordinates` | `publish` で届いた配列が、登録した格子のどの点の値か。軸の名前から番号の配列への辞書 |
+| `message.grid_shape`・`message.grid_axes` | 登録した格子の大きさと、軸の名前 |
+| `message.columns`・`message.column(名前)` | 行の表の列の名前、1つの列の配列 |
+| `message.source_rank`・`message.offset` | `send` で届いた配列の、送信元のプロセス番号と、全体領域の中での開始位置（0始まり） |
+| `message.form` | 届いたものの種類。`"grid"`・`"rows"`（`publish`）、`"array"`（`send`・`submit`） |
 
 すべての属性は[リファレンス](REFERENCE.md#メッセージに付く情報)にあります。
 
@@ -207,40 +165,123 @@ for message in ctx.receive("potential"):
 変数やリストに保存しておけば、完了通知の後も、Contextを閉じた後も使えます。
 受信した値を誤って書き換えないよう、書き込みはできなくしてあります。値を変更したい場合は `message.array.copy()` でコピーを作ってください。
 
+## 渡す：define・wants・publish
+
+```text
+ctx.define(port, global_shape, *, offset=None, shape=None, dtype="float64", axes=(), units="", time_unit="")
+ctx.wants(port, step)
+ctx.publish(port, array, *, step, time=None, offset=None)
+```
+
+`define` の引数：
+
+| 引数 | 必須 | 意味 |
+| --- | --- | --- |
+| `port` | 必須 | 量の名前（送信ポート名） |
+| `global_shape` | 必須 | 全体の格子の大きさ。1〜3要素のタプル |
+| `offset`・`shape` | 省略可 | このプロセスの担当分の先頭（0始まり）と大きさ。袖領域は含めない。省略時は全体 |
+| `dtype` | 省略可 | `"float64"`・`"float32"`・`"int32"` |
+| `axes` | 省略可 | 軸の名前。省略時は `x`・`y`・`z` |
+| `units`・`time_unit` | 省略可 | 値の単位と時刻の単位 |
+
+`publish` の引数：
+
+| 引数 | 必須 | 意味 |
+| --- | --- | --- |
+| `port` | 必須 | `define` に渡した名前 |
+| `array` | 必須 | 担当分を含むNumPy配列。型と次元数は `define` と同じにする |
+| `step` | 必須 | ステップ番号。設定の `every` などは、この番号で決まる |
+| `time` | 省略可 | 物理時刻。省略すると「時刻なし」として届く |
+| `offset` | 省略可 | `array[0, 0, ...]` が、全体の格子のどの点か（0始まり）。省略時はすべて0 |
+
+`needed`（必要な範囲だけを計算する）と、粒子を渡す `define_rows`・`publish_rows` は、
+[計算中のデータを取り出す](EXPORT.md)で説明しています。
+
+## 送る：send
+
+登録をせずに、各プロセスの配列をそのまま送ります。
+受信側には、プロセスごとに別々のメッセージとして届きます（[届き方](CONCEPTS.md#sendで送った配列の届き方)）。
+
+```text
+ctx.send(name, array, *, step, time=None, offset=None, global_shape=None)
+```
+
+| 引数 | 必須 | 意味 |
+| --- | --- | --- |
+| `name` | 必須 | 自分の送信ポート名。`define` していない名前にする |
+| `array` | 必須 | 送るNumPy配列（1〜3次元）。型と形は、呼ぶたびに変わってよい。要素が0個の配列は送れない |
+| `step` | 必須 | この配列に付ける整数の番号。受信側へそのまま伝わる |
+| `time` | 省略可 | 物理時刻 |
+| `offset` | 省略可 | 全体領域の中での開始位置（0始まり）。省略時はすべて0 |
+| `global_shape` | 省略可 | 全体領域の大きさ。受信側へ伝える情報で、渡すと配列がはみ出していないか確かめられる |
+
+### 配列の型に注意する
+
+渡す配列は、`dtype` が `float64`・`float32`・`int32` のいずれかのNumPy配列でなければなりません。
+**型は自動では変換されません。** 次のような場合はエラーになります。
+
+| 渡したもの | 理由 |
+| --- | --- |
+| Pythonのリスト | NumPy配列ではない |
+| `np.arange(10)` | 整数の既定の型は `int64` |
+| `dtype="float32"` で登録した量に `np.zeros(...)` | `np.zeros` の既定の型は `float64` |
+
+型が合わないときは、渡す前に変換します。
+
+```python
+field = np.asarray(values, dtype=np.float64)
+ctx.send("samples", field, step=10)
+```
+
+スライス（`field[::2]` など）や転置した配列も、そのまま渡せます。
+
+`publish` も `send` も、必要な部分をコピーしてから戻ります。戻った後は、配列を書き換えて構いません。
+送信バッファがいっぱいのときは、受信側の完了通知を待ちます（[しくみ](CONCEPTS.md#1回の受け渡しで起きること)）。
+
+渡したものがすべて受信側で処理されるまで待ちたいときは、`ctx.flush()` を呼びます。
+`with` ブロックを抜けるときも、同じように待ってから終了します。
+`publish` を使うときの注意は、[渡したものが処理されるまで待つ](DELIVERY.md#渡したものが処理されるまで待つ)にあります。
+
 ## エラー
 
 | 状況 | 起きること |
 | --- | --- |
-| 引数の型や値が正しくない（配列の型が違う、など） | `ValueError` |
-| ライブラリが検出したエラー（ポート名が違う、形状が違う、など） | `RuntimeError` |
-| `with Context(...)`・`with message:` のブロック内で例外が発生した | ジョブ全体を中断する |
-| 続行できないエラー（受信した内容の矛盾など） | ジョブ全体を中断する |
+| 引数の型や値が正しくない（対応していない型の配列、など） | `ValueError` |
+| ライブラリが検出したエラー（ポート名が違う、軸の名前が無い、など） | `RuntimeError` |
+| `config` に渡した設定の誤り | `ValueError`（`cotocoa.config.ConfigError`） |
+| `with Context(...)`・`with message:` のブロック内で例外が発生した | トレースバックを表示し、ジョブ全体を中断する |
+| 続行できないエラー（ほかのプログラムと設定が合わない、など） | ジョブ全体を中断する |
 
-一度閉じたContext、エラーになったContextを開き直すことはできません。
+一度閉じたContextを開き直すことはできません。
 
 ## クラスとメソッドの一覧
 
 | メソッド・属性 | 用途 |
 | --- | --- |
-| `Context(name, *, config="cotocoa.yaml")` | Contextを作る。`with` で開閉する |
+| `Context(name, *, config=None)` | Contextを作る。`with` で開閉する |
 | `ctx.open()`・`ctx.close()` | `with` を使わずに開閉する |
 | `ctx.comm` | 自分のプログラム（Taskの受信側では自分のグループ）のコミュニケータ |
-| `ctx.send(name, array, *, step, time=None, offset=None)` | Streamへ配列を送る |
+| `ctx.waited()` | このContextの呼び出しの中で、相手を待った時間の合計（秒） |
 | `ctx.receive(name=None)` | メッセージを受け取るイテレータ |
-| `ctx.flush()` | 送ったものがすべて完了するまで待つ |
-| `ctx.submit(name, array, *, step=0, time=None, offset=None, borrow=False)` | [Task](TASKS.md)を依頼し、Ticketを返す |
-| `ctx.tasks(operation=None)` | [Task](TASKS.md)を受け取るイテレータ |
-| `ctx.borrow(name, array, *, step=0, time=None, offset=None)` | Streamへ[コピーせずに送り](BORROW.md)、Ticketを返す |
+| `ctx.tasks(operation=None)` | [Task](TASKS.md)を受け取るイテレータ。引数は自分の受信ポート名 |
+| `ctx.define(port, global_shape, *, offset, shape, dtype, axes, units, time_unit)` | 格子の量を登録する |
+| `ctx.wants(port, step)` | このステップにその量が要るか |
+| `ctx.needed(port)` | `publish` が読む範囲 `(先頭, 大きさ)`。どちらも要素数は格子の次元数。要る点が無ければ `None` |
+| `ctx.publish(port, array, *, step, time=None, offset=None)` | 登録した量を渡す |
+| `ctx.define_rows(port, columns, *, id=None, time_unit="")` | 行の表を登録する |
+| `ctx.publish_rows(port, columns, *, step, time=None)` | 行の表を渡す。`columns` は、列の名前から1次元配列への辞書 |
+| `ctx.send(name, array, *, step, time=None, offset=None, global_shape=None)` | 各プロセスの配列を送る |
+| `ctx.borrow(name, array, *, step=0, time=None, offset=None, global_shape=None)` | [コピーせずに送り](BORROW.md)、Ticketを返す |
+| `ctx.submit(name, array, *, step=0, time=None, offset=None, global_shape=None, borrow=False)` | [Task](TASKS.md)を依頼し、Ticketを返す |
+| `ctx.flush()` | 渡したものがすべて完了するまで待つ |
 | `message.complete()` | 完了を通知する（`with message:` を使えば不要） |
+| `message.column(name)` | 行の表の1つの列。識別列は `int64` |
 | `ticket.test()`・`ticket.wait()`・`ticket.release()` | 完了したか調べる・完了を待つ・控えを手放す |
 | `Assembler`・`Frame` | [分割された配列をまとめる](ASSEMBLY.md) |
 
-`send` だけは `step` が必須です。`submit`・`borrow` では省略でき、省略時は0になります。
-`ctx.tasks` の引数 `operation` は、`ctx.receive` の `name` と同じく、自分の受信ポート名です。
-
 ## 次に読むもの
 
-- 複数の配列を送る、複数の相手とつなぐ → [複数の配列・複数の相手とつなぐ](CONNECTIONS.md)
+- 断面、範囲、粒子などを取り出す → [計算中のデータを取り出す](EXPORT.md)
+- 複数の相手とつなぐ → [複数の配列・複数の相手とつなぐ](CONNECTIONS.md)
 - 独立した計算をワーカーへ割り振る → [計算をワーカーへ依頼する](TASKS.md)
-- 分割された配列を受信側でまとめる → [分割された配列をまとめる](ASSEMBLY.md)
 - 止まった・エラーが出た → [困ったとき](TROUBLESHOOTING.md)

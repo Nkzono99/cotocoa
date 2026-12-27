@@ -13,3 +13,4 @@ with Context(name) as ctx:
         for message in ctx.receive("potential"):
             with message:
                 print(message.step, message.source_rank, message.array.mean())
+print("PASS snapshot example Python", flush=True)

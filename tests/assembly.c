@@ -52,6 +52,22 @@ int main(void)
     x=shard(0,1); x.metadata.global_shape[0]=INT64_MAX;
     assert(cotocoa_assembler_push(a,&x,&out,&error)<0 && strstr(error.message,"max_frame_bytes"));
     cotocoa_assembler_release(a);
+    /* Without a global shape: unequal parts, and a frame that grows. */
+    a=create(1);
+    for(int step=1;step<4;++step) {
+        float data[64]; cotocoa_message m[2]={{.data=data,.completed=1},{.data=data,.completed=1}};
+        for(int i=0;i<64;++i) data[i]=(float)(i+step);
+        for(int r=1;r>=0;--r) {
+            cotocoa_metadata *meta=&m[r].metadata;
+            meta->dtype=COTOCOA_FLOAT32; meta->ndim=2; meta->source_count=2; meta->source_rank=r; meta->step=step;
+            meta->shape[0]=2; meta->shape[1]=r ? 3*step : 1; meta->offset[1]=r;
+            assert(!cotocoa_assembler_push(a,&m[r],&out,&error) && (out!=NULL)==!r);
+        }
+        assert(!cotocoa_message_view(out,&v,&error) && v.shape[0]==2 && v.shape[1]==3*step+1);
+        assert(((const float *)v.data)[1]==1+step && ((const float *)v.data)[2]==step && ((const float *)v.data)[6*step+1]==6*step-1+step);
+        cotocoa_message_release(out); out=NULL;
+    }
+    cotocoa_assembler_release(a);
     /* Eight tiles exercise offsets in all three axes and out-of-order sources. */
     a=create(2);
     const int order[8]={7,0,5,2,3,6,1,4};
@@ -74,5 +90,5 @@ int main(void)
         assert(((const float *)v.data)[(k*6+j)*4+i]==1000*k+100*j+i);
     cotocoa_message_release(out);
     assert(!cotocoa_assembler_finish(a,&error)); cotocoa_assembler_release(a);
-    puts("PASS bounded assembly, duplicates, times, overlap, holes, capacity, missing sources, size limits and 3D tiles");
+    puts("PASS bounded assembly, duplicates, times, overlap, holes, capacity, missing sources, size limits, changing shapes and 3D tiles");
 }

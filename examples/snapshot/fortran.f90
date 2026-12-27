@@ -31,4 +31,5 @@ program snapshot
     end do
   end if
   call ctx%close()
+  print *, 'PASS snapshot example Fortran'
 end program snapshot

@@ -12,6 +12,7 @@
 | [C. 複数の相手から受け取る](#c-複数の相手から受け取る) | 2つのシミュレーションの結果を、1つの解析プログラムへ |
 
 これらは組み合わせて使えます。
+`publish` で渡す場合も、`send` で送る場合も、つなぎ方は同じです。
 
 ## A. 複数の配列を、同じ相手へ送る
 
@@ -21,41 +22,33 @@
     port "density"    ------------>    port "density"
 ```
 
-配列の種類ごとに接続を1つ書きます。型や形状は接続ごとに違っていて構いません。
+配列の種類ごとに接続を1つ書きます。
 
 ```yaml
-schema: 1
 programs:
   simulation:
     command: ["./simulation"]
-    ranks: 1
+    ranks: 2
   analysis:
     command: ["./analysis"]
     ranks: 1
 connections:
-  - name: potential
-    from: simulation.potential
+  - from: simulation.potential
     to: analysis.potential
-    dtype: float64
-    shape: [16, 8]
-    global_shape: [16, 8]
-    axes: [x, y]
-  - name: density
-    from: simulation.density
+    every: 10
+  - from: simulation.density
     to: analysis.density
-    dtype: float32
-    shape: [16, 8]
-    global_shape: [16, 8]
-    axes: [x, y]
+    every: 100
 ```
 
 ### 送信側
 
-ポート名を変えて、`send` を必要な回数呼びます。
+配列ごとに登録し、それぞれ渡します。
 
 ```python
-ctx.send("potential", potential, step=step)
-ctx.send("density", density, step=step)
+for name, field in (("potential", potential), ("density", density)):
+    if ctx.wants(name, step):
+        ctx.publish(name, field, step=step, offset=offset)
 ```
 
 ### 受信側
@@ -112,28 +105,27 @@ if (strcmp(meta.port, "potential") == 0) {
 
 **ポート名を指定した受信（`ctx.receive("potential")` など）は、入力ポートが1種類だけの受信側でしか使えません。**
 入力ポートが複数あるのにポート名を指定すると、エラーになります。
-受信側に届くメッセージは到着順に1列に並んでいて、特定のポートのものだけを先に取り出すことはできないためです。
+届いたメッセージを読み飛ばして、特定のポートのものだけを先に取り出すことはできないためです。
 
 ### 届く順序
 
-同じ接続の、同じ送信プロセスからのメッセージは、送った順に届きます。
+同じ接続の、同じ送信プロセスからのメッセージは、送った順に届きます。`publish` したフレームも、同じ接続の中では送った順です。
 それ以外の順序、たとえば「同じステップの電位と密度のどちらが先に届くか」は決まっていません。
 2つの配列を組にして処理したい場合は、受信側で `step` をキーにして、両方が揃うまで保持してください。
 
 ## B. 同じ配列を、複数の相手へ送る
 
 ```text
-                               +---->  archive   port "potential"   (every step)
+                               +---->  archive   port "potential"   (the whole grid)
   simulation                   |
     port "potential"  ---------+
                                |
-                               +---->  display   port "potential"   (newest only)
+                               +---->  display   port "slice"       (one plane, newest only)
 ```
 
-同じ `from` を持つ接続を、宛先の数だけ書きます。
+同じ `from` を持つ接続を、宛先の数だけ書きます。取り出すものは、接続ごとに変えられます。
 
 ```yaml
-schema: 1
 programs:
   simulation:
     command: ["./simulation"]
@@ -145,43 +137,29 @@ programs:
     command: ["./display"]
     ranks: 1
 connections:
-  - name: potential_archive
-    from: simulation.potential
+  - from: simulation.potential
     to: archive.potential
-    dtype: float64
-    shape: [16, 8]
-    global_shape: [32, 8]
-    axes: [x, y]
-    delivery: all
-  - name: potential_display
-    from: simulation.potential
-    to: display.potential
-    dtype: float64
-    shape: [16, 8]
-    global_shape: [32, 8]
-    axes: [x, y]
+    every: 1000
+    dtype: float32
+  - from: simulation.potential
+    to: display.slice
+    every: 10
+    selection: {z: 16}
     delivery: latest
 ```
 
-送信側のコードは、宛先が1つのときと変わりません。
-`send` を1回呼ぶと、同じ配列が両方の宛先へ届きます。
+送信側のコードは、宛先が1つのときと変わりません。`publish` を1回呼ぶと、それぞれの接続で選ばれたものが届きます。
+`send` でも同じで、1回の呼び出しで、同じ配列がすべての宛先へ届きます。
 
-```python
-ctx.send("potential", potential, step=step, offset=(16 * rank, 0))
-```
+受信側の `archive` と `display` は、それぞれ普通に受け取ります。
+同じプログラムの別のポートへ、違う取り出し方で2つつなぐこともできます（[チュートリアル](TUTORIAL.md)の例）。
 
-受信側の `archive` と `display` は、それぞれ普通に `ctx.receive("potential")` で受け取ります。
-
-同じポートから出る接続は、次の項目を**すべて同じ**にしてください。
-
-`dtype`・`shape`・`global_shape`・`axes`・`units`・`time_unit`・`mode`
-
-`delivery`（全件届けるか、新しい値を優先するか）と `buffer_slots` は、接続ごとに変えられます。
-上の例では、保存用の `archive` には全ステップを届け、表示用の `display` には
-処理が追いつかないときに古い値を飛ばして新しい値を届けます（[受信が追いつかないとき](DELIVERY.md)）。
+`delivery`（全件届けるか、新しい値を優先するか）と `buffer_slots` も、接続ごとに変えられます。
+上の例では、保存用の `archive` には選んだステップをすべて届け、表示用の `display` には
+処理が追いつかないときに途中のステップを飛ばして届けます（[受信が追いつかないとき](DELIVERY.md)）。
 
 送信バッファは接続ごとに別々です。
-`delivery: all` の宛先の処理が遅れてそのバッファが埋まると、`send` はそこで待ちます。
+`delivery: all` の宛先の処理が遅れてそのバッファが埋まると、送信側はそこで待ちます。
 もう一方の宛先が `latest` でも、`all` の宛先を待つことに変わりはありません。
 
 ## C. 複数の相手から受け取る
@@ -195,7 +173,6 @@ ctx.send("potential", potential, step=step, offset=(16 * rank, 0))
 `to` が同じ接続を、送信側の数だけ書きます。
 
 ```yaml
-schema: 1
 programs:
   fluid:
     command: ["./fluid"]
@@ -210,17 +187,9 @@ connections:
   - name: fluid_density
     from: fluid.density
     to: analysis.density
-    dtype: float64
-    shape: [16, 8]
-    global_shape: [16, 8]
-    axes: [x, y]
   - name: particle_density
     from: particles.density
     to: analysis.density
-    dtype: float64
-    shape: [16, 8]
-    global_shape: [16, 8]
-    axes: [x, y]
 ```
 
 この例では受信ポートがどちらも `density` なので、ポート名を指定して受信できます。
@@ -239,7 +208,8 @@ for message in ctx.receive("density"):
 | --- | --- | --- |
 | `port` | 受信側のポート名 | 配列の種類で処理を分ける |
 | `source` | 送信側のプログラム名 | 送信元のプログラムで処理を分ける |
-| `source_rank` | 送信側プログラム内のプロセス番号 | 領域分割のどの部分かを知る |
+| `source_port` | 送信側のポート名 | どの量かを、受信ポート名によらず知る |
+| `source_rank` | 送信側プログラム内のプロセス番号（`send` のとき） | 領域分割のどの部分かを知る |
 | `name` | 接続の名前（設定ファイルの `name`） | 接続そのもので処理を分ける |
 
 受信ポート名を送信元ごとに変えた場合（`analysis.fluid_density` と `analysis.particle_density` など）は、
@@ -252,7 +222,9 @@ for message in ctx.receive("density"):
 
 - 1つのプログラムは、送信側か受信側のどちらかです。あるプログラムの入力を受けて、その出力をさらに別のプログラムへ送る、という多段の構成はできません。
 - `programs` に書いたプログラムは、すべてどれかの接続に含めてください。
-- 同じ `from` と `to` の組を持つ接続は、1つだけ書けます。
 - 接続の種類が[Task](TASKS.md)の場合は、1つの送信ポートにつき宛先は1つです。
 
 設定を書いたら、`cotocoa check 設定ファイル` で確認できます。
+送信側のポート名が、コードの名前と一致しているかは `check` では分かりません。
+取り出しの項目（`every` など）を書いた接続では、実行時に名前の間違いが報告されます。
+書いていない接続では何も届かず、送信側が終わるときに警告（`has never sent`）が表示されます。

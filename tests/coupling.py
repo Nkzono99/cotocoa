@@ -8,10 +8,10 @@ from cotocoa import Context
 
 
 def main():
-    name, config = sys.argv[1:]
+    name = sys.argv[1]
     from mpi4py import MPI
     steps = int(os.environ.get("COTOCOA_TEST_STEPS", "100"))
-    with Context(name, config=config) as ctx:
+    with Context(name) as ctx:
         rank = ctx.comm.Get_rank()
         if name == "producer":
             i, j, k = np.indices((3, 5, 7))
@@ -19,12 +19,13 @@ def main():
             for step in range(1, steps+1):
                 field = np.array(rank*1000000 + step*1000 + i*100 + j*10 + k,
                                  dtype=np.float64, order="C" if step % 2 else "F")
-                ctx.send("field", field, step=step, time=step*0.01, offset=(rank*3, 0, 0))
+                ctx.send("field", field, step=step, time=step*0.01, offset=(rank*3, 0, 0),
+                         global_shape=(6, 5, 7))
                 field[:] = 0
             ctx.flush()
         else:
             count, saved = 0, None
-            source_ranks = MPI.COMM_WORLD.Get_size()-ctx.comm.Get_size()-1
+            source_ranks = MPI.COMM_WORLD.Get_size()-ctx.comm.Get_size()
             i, j, k = np.indices((3, 5, 7))
             for message in ctx.receive("field"):
                 with message:

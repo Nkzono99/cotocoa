@@ -2,8 +2,12 @@ from __future__ import annotations
 
 import ctypes as C
 import operator
+import traceback
 
-from ._native import Error, Metadata, Options, View, library
+from ._native import Column, Error, Grid, Metadata, Options, RowFilter, View, library
+
+_TYPES = {"float64": 1, "float32": 2, "int32": 3, "int64": 4}
+_NAMES = {code: name for name, code in _TYPES.items()}
 
 
 def _int64(value, name):
@@ -19,23 +23,45 @@ def _check(rc, error):
     return rc
 
 
+def _three(values, name, ndim=None):
+    if values is None:
+        return (C.c_int64*3)()
+    if ndim is not None and len(values) != ndim:
+        raise ValueError(f"{name} must match the array's dimensions")
+    return (C.c_int64*3)(*[_int64(x, name) for x in values])
+
+
+def _text(field):
+    return bytes(field).split(b"\0", 1)[0].decode()
+
+
 class Context:
-    def __init__(self, name, *, config="cotocoa.yaml"):
-        self.name, self.config = name, str(config)
+    """One program of a coupled job.
+
+    The connections come from `cotocoa run`, from another program of the job (a
+    simulation that has them in its own input), or from `config`: a YAML file or a
+    dict with the same settings.
+    """
+    def __init__(self, name, *, config=None):
+        self.name, self.config = name, config
         self._handle = C.c_void_p()
         self._active = None
         self._used = False
         self.comm = None
-        self._pins=[]
+        self._pins = []
+        self._columns, self._axes = {}, {}
 
     def open(self):
         if self._used:
             raise RuntimeError("Context supports one open/close lifetime")
+        plan = None
+        if self.config is not None:
+            from .config import load_config
+            plan = load_config(self.config).text().encode()
         self._lib = library()
         from mpi4py import MPI
         error = Error()
-        _check(self._lib.cotocoa_open(self.name.encode(), self.config.encode(),
-                                    C.byref(self._handle), C.byref(error)), error)
+        _check(self._lib.cotocoa_open(self.name.encode(), plan, C.byref(self._handle), C.byref(error)), error)
         self._used = True
         self.comm = MPI.Comm.f2py(self._lib.cotocoa_comm_f(self._handle))
         return self
@@ -49,6 +75,7 @@ class Context:
 
     def __exit__(self, exc_type, exc, tb):
         if exc_type:
+            traceback.print_exception(exc_type, exc, tb)
             self._abort(f"program {self.name} failed: {exc_type.__name__}: {exc}")
         self.close()
 
@@ -56,80 +83,135 @@ class Context:
         error = Error(-2, text.encode("utf-8", errors="replace")[:511])
         self._lib.cotocoa_abort(self._handle, C.byref(error))
 
-    def _prepare(self,array,step,time,offset):
+    def _call(self, function, *args):
         self._require_open()
-        import numpy as np
-        types = {np.dtype("float64"): 1, np.dtype("float32"): 2, np.dtype("int32"): 3}
-        if not isinstance(array, np.ndarray) or array.dtype not in types or not 1 <= array.ndim <= 3:
-            raise ValueError("send requires a native int32/float32/float64 NumPy array with one to three dimensions")
-        offset = (0,)*array.ndim if offset is None else offset
-        if len(offset) != array.ndim:
-            raise ValueError("offset must match the array's dimensions")
-        options = Options()
-        options.step = _int64(step, "step")
-        options.has_time = time is not None
-        options.time = 0.0 if time is None else time
-        options.offset[:] = [_int64(x, "offset") for x in offset] + [0]*(3-array.ndim)
-        view = View(array.ctypes.data, types[array.dtype], array.ndim,
-                    (C.c_int64 * 3)(*(array.shape + (1,)*(3-array.ndim))),
-                    (C.c_int64 * 3)(*(array.strides + (0,)*(3-array.ndim))))
-        return view,options
-
-    def send(self,name,array,*,step,time=None,offset=None):
-        self._collect_pins()
-        view,options=self._prepare(array,step,time,offset)
         error = Error()
-        _check(self._lib.cotocoa_send(self._handle, name.encode(), C.byref(view),
-                                    C.byref(options), C.byref(error)), error)
+        return _check(getattr(self._lib, "cotocoa_"+function)(self._handle, *args, C.byref(error)), error)
 
-    def submit(self,name,array,*,step=0,time=None,offset=None,borrow=False):
-        if borrow:
-            return self._borrow(name,array,step,time,offset,True)
-        view,options=self._prepare(array,step,time,offset)
-        error,handle=Error(),C.c_void_p()
-        _check(self._lib.cotocoa_submit(self._handle,name.encode(),C.byref(view),C.byref(options),
-                                       C.byref(handle),C.byref(error)),error)
-        return Ticket(self._lib,handle,self)
+    def waited(self):
+        """Seconds that this process has waited for others in the calls of this context."""
+        self._require_open()
+        return self._lib.cotocoa_waited(self._handle)
 
-    def borrow(self,name,array,*,step=0,time=None,offset=None):
-        return self._borrow(name,array,step,time,offset,False)
+    # -- sending arrays ------------------------------------------------------------
 
-    def _borrow(self,name,array,step,time,offset,task):
+    def _prepare(self, array, step, time, offset, global_shape=None):
+        import numpy as np
+        if not isinstance(array, np.ndarray) or not array.dtype.isnative or \
+                array.dtype.name not in ("float64", "float32", "int32") or not 1 <= array.ndim <= 3:
+            raise ValueError("needs a native int32/float32/float64 NumPy array with one to three dimensions")
+        options = Options(_int64(step, "step"), time is not None, 0.0 if time is None else time,
+                          _three(offset, "offset", array.ndim), _three(global_shape, "global_shape", array.ndim))
+        rest = 3-array.ndim
+        view = View(array.ctypes.data, _TYPES[array.dtype.name], array.ndim,
+                    (C.c_int64*3)(*array.shape, *(1,)*rest), (C.c_int64*3)(*array.strides, *(0,)*rest))
+        return C.byref(view), C.byref(options)
+
+    def send(self, name, array, *, step, time=None, offset=None, global_shape=None):
+        """Send this rank's array. offset and global_shape place it in a global array."""
         self._collect_pins()
-        view,options=self._prepare(array,step,time,offset)
-        error,handle=Error(),C.c_void_p()
-        publish=self._lib.cotocoa_submit_borrow if task else self._lib.cotocoa_borrow
-        _check(publish(self._handle,name.encode(),C.byref(view),C.byref(options),C.byref(handle),C.byref(error)),error)
+        self._call("send", name.encode(), *self._prepare(array, step, time, offset, global_shape))
+
+    def submit(self, name, array, *, step=0, time=None, offset=None, global_shape=None, borrow=False):
+        if borrow:
+            return self._borrow("submit_borrow", name, array, step, time, offset, global_shape)
+        handle = C.c_void_p()
+        self._call("submit", name.encode(), *self._prepare(array, step, time, offset, global_shape), C.byref(handle))
+        return Ticket(self._lib, handle, self)
+
+    def borrow(self, name, array, *, step=0, time=None, offset=None, global_shape=None):
+        """Send without a copy; do not change the array until the ticket completes."""
+        return self._borrow("borrow", name, array, step, time, offset, global_shape)
+
+    def _borrow(self, function, name, array, step, time, offset, global_shape):
+        self._collect_pins()
+        handle = C.c_void_p()
+        self._call(function, name.encode(), *self._prepare(array, step, time, offset, global_shape), C.byref(handle))
         self._lib.cotocoa_ticket_retain(handle)
-        pin=Ticket(self._lib,C.c_void_p(handle.value))
-        self._pins.append((pin,array))
-        ticket=Ticket(self._lib,handle,self)
+        self._pins.append((Ticket(self._lib, C.c_void_p(handle.value)), array))
+        ticket = Ticket(self._lib, handle, self)
         self._collect_pins()
         return ticket
 
     def _collect_pins(self):
-        remaining=[]
-        for ticket,array in self._pins:
+        remaining = []
+        for ticket, array in self._pins:
             if ticket.test():
                 ticket.release()
             else:
-                remaining.append((ticket,array))
-        self._pins=remaining
+                remaining.append((ticket, array))
+        self._pins = remaining
 
-    def receive(self,name=None):
-        return self._receive(name,False)
+    def flush(self):
+        self._call("flush")
+        self._collect_pins()
 
-    def tasks(self,operation=None):
-        return self._receive(operation,True)
+    # -- publishing ----------------------------------------------------------------
 
-    def _receive(self, name, tasks):
+    def define(self, port, global_shape, *, offset=None, shape=None, dtype="float64", axes=(), units="", time_unit=""):
+        """Offer a grid. offset and shape give the part this rank owns (default: all of it)."""
+        ndim = len(global_shape)
+        if dtype not in ("float64", "float32", "int32") or not 1 <= ndim <= 3 or len(axes) not in (0, ndim):
+            raise ValueError("define needs one to three axes and float64, float32 or int32")
+        grid = Grid(_TYPES[dtype], ndim, _three(global_shape, "global_shape"), _three(offset, "offset", ndim),
+                    _three(global_shape if shape is None else shape, "shape", ndim))
+        for d, axis in enumerate(axes):
+            grid.axes[d].value = axis.encode()
+        grid.units, grid.time_unit = units.encode(), time_unit.encode()
+        self._call("define_grid", port.encode(), C.byref(grid))
+        self._axes[port] = grid.ndim
+
+    def define_rows(self, port, columns, *, id=None, time_unit=""):
+        """Offer a table with any number of rows per rank; id names the integer column that identifies a row."""
+        columns = tuple(columns)
+        names = (C.c_char_p*len(columns))(*[c.encode() for c in columns])
+        self._call("define_rows", port.encode(), len(columns), names, -1 if id is None else columns.index(id),
+                   time_unit.encode())
+        self._columns[port] = columns
+
+    def wants(self, port, step):
+        """Whether a connection takes this port at this step; saves computing it otherwise."""
+        wanted = C.c_int()
+        self._call("wants", port.encode(), _int64(step, "step"), C.byref(wanted))
+        return bool(wanted.value)
+
+    def needed(self, port):
+        """(offset, shape) of the box this rank must have for publish, or None."""
+        offset, count = (C.c_int64*3)(), (C.c_int64*3)()
+        self._call("needed", port.encode(), offset, count)
+        ndim = self._axes[port]
+        return (tuple(offset)[:ndim], tuple(count)[:ndim]) if count[0] else None
+
+    def publish(self, port, array, *, step, time=None, offset=None):
+        """offset is the grid point of array[0, 0, ...]."""
+        self._call("publish", port.encode(), *self._prepare(array, step, time, offset))
+
+    def publish_rows(self, port, columns, *, step, time=None):
+        """columns maps each defined name to a one-dimensional array of equal length."""
+        import numpy as np
+        names = self._columns[port]
+        arrays = [np.asarray(columns[name]) for name in names]
+        if any(a.ndim != 1 or a.shape != arrays[0].shape or a.dtype.name not in _TYPES or not a.dtype.isnative for a in arrays):
+            raise ValueError("columns must be one-dimensional float64/float32/int32/int64 arrays of equal length")
+        native = (Column*len(names))(*[Column(a.ctypes.data, _TYPES[a.dtype.name], a.strides[0], 1.0) for a in arrays])
+        step = _int64(step, "step")
+        self._call("rows_begin", port.encode(), step, native, 0, C.cast(None, C.POINTER(RowFilter)), 1)
+        self._call("rows_scan", port.encode(), 0, 0, len(arrays[0]))
+        self._call("publish_rows", port.encode(), C.byref(Options(step, time is not None, 0.0 if time is None else time)))
+
+    # -- receiving -----------------------------------------------------------------
+
+    def receive(self, name=None):
+        return self._receive("receive", name)
+
+    def tasks(self, operation=None):
+        return self._receive("next_task", operation)
+
+    def _receive(self, function, name):
         self._require_open()
         while True:
-            handle, error = C.c_void_p(), Error()
-            receive=self._lib.cotocoa_next_task if tasks else self._lib.cotocoa_receive
-            rc = _check(receive(self._handle, name.encode() if name is not None else None,
-                                                 C.byref(handle), C.byref(error)), error)
-            if rc == 1:
+            handle = C.c_void_p()
+            if self._call(function, name.encode() if name is not None else None, C.byref(handle)) == 1:
                 return
             try:
                 message = Message(self, handle)
@@ -138,48 +220,75 @@ class Context:
             self._active = message
             yield message
 
-    def flush(self):
-        self._require_open()
-        error = Error()
-        _check(self._lib.cotocoa_flush(self._handle, C.byref(error)), error)
-        self._collect_pins()
-
     def close(self):
-        self._require_open()
-        error = Error()
-        _check(self._lib.cotocoa_close(self._handle, C.byref(error)), error)
+        self._call("close")
         self._handle = C.c_void_p()
         self.comm = None
         self._collect_pins()
 
 
+class _Storage:
+    """The memory of a received message. Arrays keep it alive, also after Context.close."""
+    def __init__(self, lib, handle, view, completed):
+        self._lib, self._handle, self.completed = lib, handle, completed
+        shape = tuple(view.shape)[:view.ndim]
+        self.__array_interface__ = {
+            "version": 3, "data": (view.data or 0, True), "shape": shape,
+            "strides": tuple(view.strides)[:view.ndim], "typestr": {1: "<f8", 2: "<f4", 3: "<i4"}[view.dtype]}
+
+    def __del__(self):
+        # Only frees local memory. An uncompleted message still belongs to the transport.
+        if self.completed:
+            self._lib.cotocoa_message_release(self._handle)
+
+
 class Message:
-    def __init__(self, context, handle):
+    """What one receive returned; array is read-only and may be kept."""
+    def __init__(self, context, handle, completed=False):
         import numpy as np
-        self._context, self._handle = context, handle
+        self._context, self._handle, lib = context, handle, context._lib
         meta, view, error = Metadata(), View(), Error()
-        _check(context._lib.cotocoa_message_metadata(handle, C.byref(meta), C.byref(error)), error)
-        _check(context._lib.cotocoa_message_view(handle, C.byref(view), C.byref(error)), error)
+        _check(lib.cotocoa_message_metadata(handle, C.byref(meta), C.byref(error)), error)
+        _check(lib.cotocoa_message_view(handle, C.byref(view), C.byref(error)), error)
+        self._storage = _Storage(lib, handle, view, completed)
         self.step, self.sequence, self.source_rank = meta.step, meta.sequence, meta.source_rank
         self.time = meta.time if meta.has_time else None
         self.shape = tuple(meta.shape)[:meta.ndim]
         self.global_shape, self.offset = tuple(meta.global_shape)[:meta.ndim], tuple(meta.offset)[:meta.ndim]
-        self.axes = tuple(bytes(axis).split(b"\0", 1)[0].decode() for axis in meta.axes[:meta.ndim])
+        if not any(self.global_shape):
+            self.global_shape = None
+        self.axes = tuple(_text(axis) for axis in meta.axes[:meta.ndim])
         self.units, self.time_unit = meta.units.decode(), meta.time_unit.decode()
-        self.kind='task' if meta.kind else 'stream'
-        self.name,self.port,self.source=meta.name.decode(),meta.port.decode(),meta.source.decode()
-        self.source_count=meta.source_count
-        self.delivery='latest' if meta.delivery else 'all'
-        self.mode='borrow' if meta.mode else 'snapshot'
-        dtype, ctype = {1: (np.dtype("float64"), C.c_double),
-                        2: (np.dtype("float32"), C.c_float),
-                        3: (np.dtype("int32"), C.c_int32)}[meta.dtype]
-        self.dtype = dtype
-        pointer = C.cast(view.data, C.POINTER(ctype))
-        # A NumPy-owned copy keeps saved arrays valid after Message/Context close.
-        raw = np.ctypeslib.as_array(pointer, shape=(int(np.prod(self.shape)),))
-        self.array = np.array(raw.reshape(self.shape, order="F"), order="F", copy=True)
-        self.array.flags.writeable = False
+        self.kind = 'task' if meta.kind else 'stream'
+        self.name, self.port, self.source = meta.name.decode(), meta.port.decode(), meta.source.decode()
+        self.source_port, self.source_count = meta.source_port.decode(), meta.source_count
+        self.reduce = meta.reduce.decode() or None
+        self.delivery = 'latest' if meta.delivery else 'all'
+        self.form = ('array', 'grid', 'rows')[meta.form]
+        self.grid_shape = tuple(meta.grid_shape)[:meta.grid_ndim]
+        self.grid_axes = tuple(_text(axis) for axis in meta.grid_axes[:meta.grid_ndim])
+        self.columns = tuple(lib.cotocoa_message_column(handle, i).decode() for i in range(meta.column_count))
+        self.dtype = np.dtype(_NAMES[meta.dtype])
+        self.array = np.asarray(self._storage) if 0 not in self.shape else np.empty(self.shape, self.dtype, order="F")
+        self.coordinates = {}
+        """Where on the producer's grid the frame was taken: positions in grid points per axis."""
+        for axis, name in enumerate(self.grid_axes):
+            count = C.c_int64()
+            _check(lib.cotocoa_message_positions(handle, axis, 0, None, C.byref(count), C.byref(error)), error)
+            if count.value:
+                values = np.empty(count.value)
+                _check(lib.cotocoa_message_positions(handle, axis, count.value, values.ctypes.data_as(C.POINTER(C.c_double)),
+                                                     C.byref(count), C.byref(error)), error)
+                self.coordinates[name] = values
+
+    def column(self, name):
+        """One column of a frame of rows; the ids of the rows come as int64, which array can only hold rounded."""
+        import numpy as np
+        index, which = self.columns.index(name), C.c_int()
+        ids = self._context._lib.cotocoa_message_ids(self._storage._handle, C.byref(which))
+        if index != which.value:
+            return self.array[:, index]
+        return np.ctypeslib.as_array(ids, (self.shape[0],)).copy() if self.shape[0] else np.empty(0, np.int64)
 
     def __enter__(self):
         if not self._handle:
@@ -188,7 +297,8 @@ class Message:
 
     def __exit__(self, exc_type, exc, tb):
         if exc_type:
-            self._context._abort(f"processing {self.step=} failed: {exc_type.__name__}: {exc}")
+            traceback.print_exception(exc_type, exc, tb)
+            self._context._abort(f"processing step {self.step} of {self.port} failed: {exc_type.__name__}: {exc}")
         self.complete()
 
     def complete(self):
@@ -196,22 +306,21 @@ class Message:
             raise RuntimeError("message already completed")
         error = Error()
         _check(self._context._lib.cotocoa_complete(self._handle, C.byref(error)), error)
-        self._context._lib.cotocoa_message_release(self._handle)
-        self._handle = C.c_void_p()
+        self._handle, self._storage.completed = C.c_void_p(), True
         self._context._active = None
 
 
 class Ticket:
     """Completion handle; releasing it never cancels the requested work."""
-    def __init__(self,lib,handle,owner=None):
-        self._lib,self._handle=lib,handle
-        self._owner=owner
+    def __init__(self, lib, handle, owner=None):
+        self._lib, self._handle = lib, handle
+        self._owner = owner
 
     def test(self):
         if not self._handle:
             raise RuntimeError('ticket was released')
-        done,error=C.c_int(),Error()
-        _check(self._lib.cotocoa_ticket_test(self._handle,C.byref(done),C.byref(error)),error)
+        done, error = C.c_int(), Error()
+        _check(self._lib.cotocoa_ticket_test(self._handle, C.byref(done), C.byref(error)), error)
         if self._owner is not None:
             self._owner._collect_pins()
         return bool(done.value)
@@ -219,24 +328,24 @@ class Ticket:
     def wait(self):
         if not self._handle:
             raise RuntimeError('ticket was released')
-        error=Error()
-        _check(self._lib.cotocoa_ticket_wait(self._handle,C.byref(error)),error)
+        error = Error()
+        _check(self._lib.cotocoa_ticket_wait(self._handle, C.byref(error)), error)
         if self._owner is not None:
             self._owner._collect_pins()
 
     def release(self):
         if self._handle:
             self._lib.cotocoa_ticket_release(self._handle)
-            self._handle=C.c_void_p()
-        self._owner=None
+            self._handle = C.c_void_p()
+        self._owner = None
 
     def __copy__(self):
         if not self._handle:
             raise RuntimeError('ticket was released')
         self._lib.cotocoa_ticket_retain(self._handle)
-        return Ticket(self._lib,C.c_void_p(self._handle.value),self._owner)
+        return Ticket(self._lib, C.c_void_p(self._handle.value), self._owner)
 
-    def __deepcopy__(self,memo):
+    def __deepcopy__(self, memo):
         return self.__copy__()
 
     def __del__(self):
@@ -245,14 +354,11 @@ class Ticket:
 
 
 class Frame(Message):
-    """An assembled, NumPy-owned frame; no communication acknowledgement."""
+    """An assembled frame; nothing has to be acknowledged."""
     def __init__(self, assembler, handle):
-        try:
-            super().__init__(assembler,handle)
-        finally:
-            assembler._lib.cotocoa_message_release(handle)
-        self._context=None
-        self._handle=C.c_void_p()
+        super().__init__(assembler, handle, completed=True)
+        self._context = None
+        self._handle = C.c_void_p()
 
     def complete(self):
         raise RuntimeError('assembled frames need no complete(); complete each input message')
@@ -260,44 +366,44 @@ class Frame(Message):
     def __enter__(self):
         return self
 
-    def __exit__(self,exc_type,exc,tb):
+    def __exit__(self, exc_type, exc, tb):
         return False
 
 
 class Assembler:
     """Bounded local assembly of one all-delivery stream connection."""
-    def __init__(self,*,max_pending_steps=2,max_frame_bytes=256*1024*1024):
-        self._lib=library()
-        self._handle=C.c_void_p()
-        steps=operator.index(max_pending_steps)
-        limit=operator.index(max_frame_bytes)
-        if not 1<=steps<=1024 or not 1<=limit<2**64:
+    def __init__(self, *, max_pending_steps=2, max_frame_bytes=256*1024*1024):
+        self._lib = library()
+        self._handle = C.c_void_p()
+        steps = operator.index(max_pending_steps)
+        limit = operator.index(max_frame_bytes)
+        if not 1 <= steps <= 1024 or not 1 <= limit < 2**64:
             raise ValueError('invalid pending step/frame byte limits')
-        error=Error()
-        _check(self._lib.cotocoa_assembler_create(steps,limit,C.byref(self._handle),C.byref(error)),error)
+        error = Error()
+        _check(self._lib.cotocoa_assembler_create(steps, limit, C.byref(self._handle), C.byref(error)), error)
 
-    def push(self,message):
+    def push(self, message):
         if not self._handle or not message._handle:
             raise RuntimeError('assembler and input message must be open')
-        handle,error=C.c_void_p(),Error()
-        _check(self._lib.cotocoa_assembler_push(self._handle,message._handle,C.byref(handle),C.byref(error)),error)
-        return Frame(self,handle) if handle else None
+        handle, error = C.c_void_p(), Error()
+        _check(self._lib.cotocoa_assembler_push(self._handle, message._handle, C.byref(handle), C.byref(error)), error)
+        return Frame(self, handle) if handle else None
 
     def finish(self):
         if not self._handle:
             raise RuntimeError('assembler is closed')
-        error=Error()
-        _check(self._lib.cotocoa_assembler_finish(self._handle,C.byref(error)),error)
+        error = Error()
+        _check(self._lib.cotocoa_assembler_finish(self._handle, C.byref(error)), error)
 
     def close(self):
         if self._handle:
             self._lib.cotocoa_assembler_release(self._handle)
-            self._handle=C.c_void_p()
+            self._handle = C.c_void_p()
 
     def __enter__(self):
         return self
 
-    def __exit__(self,exc_type,exc,tb):
+    def __exit__(self, exc_type, exc, tb):
         try:
             if exc_type is None:
                 self.finish()
@@ -306,5 +412,5 @@ class Assembler:
 
     def __del__(self):
         # Only local memory: safe after MPI shutdown.
-        if getattr(self,'_handle',None):
+        if getattr(self, '_handle', None):
             self.close()

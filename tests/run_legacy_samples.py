@@ -15,7 +15,7 @@ output=root/'build'/f'legacy-samples-{os.environ["SLURM_JOB_ID"]}'
 output.mkdir()
 executables=root/'build/legacy-original'
 env=dict(os.environ,COTOCOA_LIBRARY=str(root/'build/libcotocoa.so'),PYTHONUNBUFFERED='1')
-for key in ('COTOCOA_MANIFEST','COTOCOA_RUN_DIR','COTOCOA_TEST_BORROWED'):
+for key in ('COTOCOA_PLAN','COTOCOA_RUN_DIR','COTOCOA_TEST_BORROWED'):
     env.pop(key,None)
 
 def run(label,commands):

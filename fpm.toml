@@ -10,6 +10,7 @@ auto-executables = false
 auto-tests = true
 auto-examples = true
 external-modules = ["mpi"]
+link = ["pthread"]
 
 [install]
 library = true

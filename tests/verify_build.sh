@@ -1,10 +1,10 @@
 #!/bin/bash
 # Run inside a bounded compute allocation, from the repository root.
 set -euo pipefail
+python="${COTOCOA_PYTHON:-.venv/bin/python}"
 cmake --build build -j 2
 ctest --test-dir build --output-on-failure
-.venv/bin/python -m pytest -q
-.venv/bin/pip install -e . -e ./ctca4py --no-deps
+PYTHONPATH=python "$python" -m pytest -q
 cmake -S . -B build/c-only -DCOTOCOA_ENABLE_FORTRAN=OFF -DBUILD_TESTING=OFF -DCMAKE_C_COMPILER=mpiicc
 cmake --build build/c-only -j 2
 prefix="$PWD/build/install-$SLURM_JOB_ID"

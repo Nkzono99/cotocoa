@@ -23,11 +23,11 @@ static double read_value(const char *p,int type)
 }
 int main(int argc,char **argv)
 {
-    if(argc!=3) return 2;
+    if (argc != 2) return 2;
     int task=getenv("COTOCOA_TEST_TASK")!=NULL;
     cotocoa_context *ctx=NULL; cotocoa_error error={0};
-    if(cotocoa_open(argv[1],argv[2],&ctx,&error)) cotocoa_abort(ctx,&error);
-    int rank,world; MPI_Comm_rank(cotocoa_comm(ctx),&rank); MPI_Comm_rank(MPI_COMM_WORLD,&world);
+    if(cotocoa_open(argv[1],NULL,&ctx,&error)) cotocoa_abort(ctx,&error);
+    int rank,world,ranks; MPI_Comm_rank(cotocoa_comm(ctx),&rank); MPI_Comm_size(cotocoa_comm(ctx),&ranks); MPI_Comm_rank(MPI_COMM_WORLD,&world);
     if(!strncmp(argv[1],"producer",8)) {
         cotocoa_ticket *tickets[72]={0}; int count=0;
         int base=!strcmp(argv[1],"producer2") ? 2000000 : 1000000;
@@ -40,6 +40,7 @@ int main(int argc,char **argv)
                 store(storage+i*view.strides[0]+j*view.strides[1]+k*view.strides[2],type,
                       base+rank*100000+step*1000+i*100+j*10+k);
             cotocoa_send_options options=cotocoa_send_defaults(); options.step=step; options.offset[0]=rank*3;
+            for(int d=0;d<ndim;++d) options.global_shape[d]=d ? shape[d] : 3*ranks;
             if(task) {
                 if(cotocoa_submit(ctx,port,&view,&options,&tickets[count],&error)) cotocoa_abort(ctx,&error);
                 int done;
