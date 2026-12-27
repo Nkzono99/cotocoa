@@ -18,10 +18,10 @@ cmake --build "$source_tree/build" -j 2
 ctest --test-dir "$source_tree/build" --output-on-failure
 export PYTHONPATH="$source_tree/python"
 "$python" -m pytest -q "$source_tree/tests"
-"$python" -m pip wheel "$source_tree" "$source_tree/ctca4py" --no-deps -w "$destination/wheels"
+MPICC=mpiicc "$python" -m pip wheel "$source_tree" "$source_tree/ctca4py" --no-deps -w "$destination/wheels"
 "$python" -m pip install --no-deps --target "$destination/site" "$destination"/wheels/*.whl
 export PYTHONPATH="$destination/site"
-export COTOCOA_LIBRARY="$source_tree/build/libcotocoa.so"
+unset COTOCOA_LIBRARY     # the wheel has its own
 cd "$destination"
 srun -n 1 "$python" -c 'from pathlib import Path; import cotocoa,ctca4py; from ctca4py import CTCAWorker; from ctca4py.ctcaworker import CTCAWorker as W; assert W is CTCAWorker; assert Path(cotocoa.__file__).parent.parent.name=="site"; assert Path(ctca4py.__file__).parent.parent.name=="site"; W(); print("PASS installed wheels outside source tree")'
 cat > "$destination/coupling.yaml" <<EOF
@@ -40,7 +40,6 @@ connections:
     axes: [x, y, z]
 EOF
 export COTOCOA_TEST_DTYPE=1 COTOCOA_TEST_NDIM=3 COTOCOA_TEST_LOAN=1 COTOCOA_TEST_ASSEMBLE=1
-"$python" -m cotocoa run "$destination/coupling.yaml" --launcher slurm --probe-first \
-    --probe "$source_tree/build/cotocoa-probe" --run-dir "$destination/run"
+"$python" -m cotocoa run "$destination/coupling.yaml" --launcher slurm --probe-first --run-dir "$destination/run"
 "$python" -m cotocoa status "$destination/run" --json > "$destination/status.json"
 echo 'PASS clean archive, native build, unit contracts, real wheels and borrowed Fortran/Python assembly'

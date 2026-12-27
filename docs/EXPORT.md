@@ -558,5 +558,6 @@ for message in ctx.receive("tracks"):
 ## 次に読むもの
 
 - 言語ごとの書き方と手続きの一覧 → [Fortran](GUIDE-FORTRAN.md)・[C](GUIDE-C.md)・[Python](GUIDE-PYTHON.md)
+- 受け手を複数のプロセスで動かす・ステップをまたいで処理する → [受け手を1つのプロセスのように書く](APP.md)
 - 複数の相手へ届ける → [複数の配列・複数の相手とつなぐ](CONNECTIONS.md)
 - 起動のしかた。入力ファイルに設定を持たせる → [起動と実行状態の確認](RUNNING.md#設定を渡す3つの方法)

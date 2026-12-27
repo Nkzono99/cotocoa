@@ -38,7 +38,7 @@
 | --- | --- |
 | 受信側が遅いのは一時的で、平均すれば追いつく | [`buffer_slots` を増やす](#buffer_slotsを増やす) |
 | 受信側は常に遅い。途中の値は飛ばしてよい（可視化、進行状況の表示など） | [`delivery: latest` にする](#新しい値を優先するdelivery-latest) |
-| 受信側は常に遅い。すべての値が必要 | 受信側を速くするか、設定の [`every`](EXPORT.md#いつ取り出すかeverystartstop) で間隔を空ける。範囲を絞る |
+| 受信側は常に遅い。すべての値が必要 | 受信側を[複数のプロセスで動かす](APP.md)か、設定の [`every`](EXPORT.md#いつ取り出すかeverystartstop) で間隔を空ける。範囲を絞る |
 
 送信側が実際にどれだけ待ったかは、`ctx.waited()`（Fortranは `ctx%waited()`、Cは `cotocoa_waited(ctx)`）で分かります。
 Contextを開いてから、呼び出しの中で相手を待った時間の合計（秒）を返します。
