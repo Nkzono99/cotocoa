@@ -1,11 +1,15 @@
 #!/bin/bash
 # Build original samples without changing their source or public interfaces.
+# From the repository root, after the build; tests/kudpc-legacy-samples.sbatch then runs them.
 set -euo pipefail
 repo=$(pwd)
 destination="$repo/build/legacy-original"
 mkdir -p "$destination/baseline"
 baseline=8f705f8c6aa8e7c51b98f50c211dd360d247191a
-git diff --exit-code "$baseline" -- include/ctca.h src/ctca_mod.f90 src/ctca_int8_mod.f90 src/ctca_f.c test
+git diff --exit-code "$baseline" -- include/ctca.h src/ctca_mod.f90 src/ctca_int8_mod.f90 test
+# The C side of the Fortran interface differs only in what leaves it out of a build without MPI.
+diff -B <(git show "$baseline:src/ctca_f.c") \
+    <(grep -vxF -e '#include "cotocoa_plan.h"' -e '#ifndef COTOCOA_WITHOUT_MPI' -e '#endif' src/ctca_f.c)
 for source_file in src/ctca.c src/ctca_f.c include/ctca.h; do
     git show "$baseline:$source_file" > "$destination/baseline/${source_file##*/}"
 done
