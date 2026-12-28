@@ -57,7 +57,7 @@ endif()
 set_target_properties(cotocoa PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION 4)
 
 if(COTOCOA_ENABLE_FORTRAN)
-add_library(cotocoa_fortran src/cotocoa_table_mod.f90 src/cotocoa_mod.f90 src/ctca_mod.f90 src/ctca_int8_mod.f90)
+add_library(cotocoa_fortran src/cotocoa_table_mod.f90 src/cotocoa_c_mod.f90 src/cotocoa_mod.f90 src/ctca_mod.f90 src/ctca_int8_mod.f90)
 set_target_properties(cotocoa_fortran PROPERTIES
     Fortran_MODULE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/modules)
 target_include_directories(cotocoa_fortran PUBLIC
