@@ -110,6 +110,10 @@ static inline size_t row_width(int64_t columns,int64_t id,int wire) { return (si
 static inline size_t column_at(int64_t j,int64_t id,int wire,size_t rows) { return row_width(j,id<j ? id : -1,wire)*rows*ctco_itemsize(wire); }
 static inline size_t column_size(int64_t j,int64_t id,int wire) { return j==id ? 8 : ctco_itemsize(wire); }
 
+/* These are no part of the library's interface, and calls of them cost no more than those of a static function. */
+#if defined(__GNUC__)
+#pragma GCC visibility push(hidden)
+#endif
 /* cotocoa_define.c */
 struct ctco_exports *ctco_exports_of(cotocoa_context *ctx);
 int ctco_find_port(const struct ctco_exports *x, const char *name);     /* -1: there is none */
@@ -124,5 +128,8 @@ void ctco_start_trigger(cotocoa_context *ctx, export *e);       /* once all that
 
 /* cotocoa_publish.c */
 void ctco_fold_line(double *to, int into, int op, const char *from, int dtype, int64_t stride, int64_t n);
+#if defined(__GNUC__)
+#pragma GCC visibility pop
+#endif
 #endif
 #endif
