@@ -1,3 +1,4 @@
+/* The life of a context: open, the layout of the job, close; and what every wait and every error goes through. */
 #define _POSIX_C_SOURCE 200809L
 #include "cotocoa_internal.h"
 #ifndef COTOCOA_WITHOUT_MPI
