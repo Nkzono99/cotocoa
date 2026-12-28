@@ -59,6 +59,9 @@ with Context("simulation") as ctx:
 
 ### 受信側（analysis.py）
 
+CやFortranのガイドと同じ流れで、届いたものを自分のループで受け取ります。
+チュートリアルのように、処理を関数に書いて登録する方法は、[App](APP.md) で説明しています。
+
 ```python
 from cotocoa import Context
 

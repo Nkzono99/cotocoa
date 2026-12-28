@@ -349,6 +349,8 @@ for message in ctx.receive():
         print(message.coordinates)
 ```
 
+[`App`](APP.md) の関数やメソッドに渡る `frame` も、同じものです。
+
 | 属性 | 内容 |
 | --- | --- |
 | `message.array` | 取り出した配列 |
