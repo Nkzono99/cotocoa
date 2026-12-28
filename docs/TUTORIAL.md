@@ -105,28 +105,36 @@ MPIの初期化がまだなら、`ctx%open` が行います。
 答えが真のときだけ `publish` で配列を渡します。
 どのステップに何が要るかは設定ファイルで決まるので、コードには書きません。
 
-**閉じる（close）。** 渡したものがすべて受け手で処理されるのを待って、終了します。
+**閉じる（close）。** 渡したものを受け手がすべて受け取るのを待って、終了します。
 
 ## 2. 受け手（viewer.py）
 
 ```python
+import cotocoa
 import matplotlib.pyplot as plt
-from cotocoa import Context
 
-with Context("viewer") as ctx:
-    for message in ctx.receive():
-        with message:
-            if message.port == "slice":
-                plt.imsave(f"slice_{message.step:04d}.png", message.array.T, origin="lower")
-            else:
-                print(message.step, message.array[0])
+app = cotocoa.App("viewer")
+
+
+@app.each("slice")
+def draw(frame):
+    plt.imsave(f"slice_{frame.step:04d}.png", frame.array.T, origin="lower")
+
+
+@app.each("peak")
+def show(frame):
+    print(frame.step, frame.array[0])
+
+
+app.run()
 ```
 
-`ctx.receive()` は、届いたものを1件ずつ返します。1件を **メッセージ** と呼びます。
-`message.array` が届いた配列（NumPy配列）、`message.step` がステップ番号、`message.port` が受け取った入口の名前です。
+`cotocoa.App` に自分のプログラム名を渡し、届いたものをどう処理するかを関数に書いて登録します。
+`@app.each("slice")` を付けた関数は、`slice` という入口に配列が届くたびに呼ばれます。
+入口の名前と、そこへ何が届くかは、次の設定ファイルで決めます。
+`frame.array` が届いた配列（NumPy配列）、`frame.step` がステップ番号です。
 
-`with message:` のブロックを抜けると、処理が終わったことがシミュレーションへ伝わります。これを **完了通知** と呼びます。
-シミュレーションが終了すると、`for` ループも終わります。
+`app.run()` が受け取りを始めます。シミュレーションが終了し、届いたものをすべて処理すると戻ります。
 
 画像を書くためにMatplotlibを使います。CoToCoAの仮想環境に入れておきます。
 
@@ -172,6 +180,9 @@ connections:
 | `reduce` | `max` | 全体の最大値 |
 
 配列の型や形は書きません。シミュレーションの登録から決まります。
+
+`to` に書く入口と、`viewer.py` で登録した関数は、過不足なくそろえます。
+食い違っていると、最初のステップを待たずに、その名前を表示して止まります。
 
 ## 4. ビルドして実行する
 
@@ -235,6 +246,7 @@ z = 10 の断面は、2つ目のプロセスが持つ範囲にあります。
 
 シミュレーションには手を加えず、設定だけを変えてみます。
 届いたものを何でも表示する受け手を、`show.py` として作ります。
+`App` では入口ごとに関数を登録するので、入口の名前を決めずに受け取るここでは、`Context` を使います。
 
 ```python
 from cotocoa import Context
@@ -244,6 +256,15 @@ with Context("viewer") as ctx:
         with message:
             print(message.step, message.port, message.axes, message.array.shape, message.array.dtype)
 ```
+
+`Context` には自分のプログラム名を渡します。`with` のブロックに入るときに開き、抜けるときに閉じます（シミュレーションの `ctx%open` と `ctx%close` に当たります）。
+
+`ctx.receive()` は、届いたものを1件ずつ返します。1件を **メッセージ** と呼びます。
+`message.port` が受け取った入口の名前で、`message.array` と `message.step` は、`App` の `frame` と同じです。
+
+`with message:` のブロックを抜けると、処理が終わったことがシミュレーションへ伝わります。これを **完了通知** と呼びます。
+`App` では、CoToCoAが完了通知を行います。処理の終わりを待たずに行うことがあります（[プロセスの数と、シミュレーションの待ち](APP.md#プロセスの数とシミュレーションの待ち)）。
+シミュレーションが終了すると、`for` ループも終わります。
 
 次の設定を `more.yaml` として置きます。
 
@@ -302,6 +323,8 @@ cotocoa run more.yaml --launcher mpiexec
 | `--launcher slurm requires an existing Slurm allocation` と表示される | Slurmのジョブの中で実行しているか |
 | `run/probe must execute on compute resources` と表示される | KUDPCのログインノードで実行している。ジョブの中で実行する |
 | `the grid has no axis ...` と表示される | `selection` などに書いた軸の名前が、`define` の `axes` と一致しているか |
+| `no function or method takes ...` と表示される | 表示された入口を受け取る関数が `viewer.py` にあるか |
+| `nothing is connected to ...` と表示される | `viewer.py` に登録した入口が、設定ファイルの `to` にあるか |
 | 何も表示されないまま終わらない | 確保したプロセス数が3以上か。`cotocoa status .cotocoa/runs` で状態を見る |
 
 ほかの症状は[困ったとき](TROUBLESHOOTING.md)を参照してください。
@@ -310,5 +333,6 @@ cotocoa run more.yaml --launcher mpiexec
 
 - 取り出し方の全体と、粒子の取り出し → [計算中のデータを取り出す](EXPORT.md)
 - 自分のプログラムに組み込む → [Fortran](GUIDE-FORTRAN.md)・[C](GUIDE-C.md)・[Python](GUIDE-PYTHON.md)のガイド
+- 受け手を複数のプロセスで動かす・前のステップの値を使って処理する → [受け手を1つのプロセスのように書く](APP.md)
 - 受け渡しの流れと、「完了通知」の意味 → [しくみと用語](CONCEPTS.md)
 - 画像を書くのに時間がかかり、計算が待たされる → [受信が追いつかないとき](DELIVERY.md)

@@ -46,19 +46,27 @@ connections:
     reduce: max              # 全体の最大値
 ```
 
-Pythonの受け手には、2プロセスに分かれていた配列が、1つの断面として届きます。
+Pythonの受け手には、届いたものをどう処理するかを関数で書きます。
+2プロセスに分かれていた配列は、1つの断面として届きます。
 
 ```python
+import cotocoa
 import matplotlib.pyplot as plt
-from cotocoa import Context
 
-with Context("viewer") as ctx:
-    for message in ctx.receive():
-        with message:
-            if message.port == "slice":
-                plt.imsave(f"slice_{message.step:04d}.png", message.array.T, origin="lower")
-            else:
-                print(message.step, message.array[0])
+app = cotocoa.App("viewer")
+
+
+@app.each("slice")
+def draw(frame):
+    plt.imsave(f"slice_{frame.step:04d}.png", frame.array.T, origin="lower")
+
+
+@app.each("peak")
+def show(frame):
+    print(frame.step, frame.array[0])
+
+
+app.run()
 ```
 
 起動は1つのコマンドです。
@@ -79,9 +87,8 @@ cotocoa run cotocoa.yaml --launcher mpiexec
   simulation (Fortran, 2 ranks)              viewer (Python, 1 rank)
 
   rank 0  publish("temperature") ---+
-                                    +---->   receive()
-  rank 1  publish("temperature") ---+          "slice": (x, y) at z = 10
-                                               "peak":  one value
+                                    +---->   "slice": (x, y) at z = 10  -> draw(frame)
+  rank 1  publish("temperature") ---+        "peak":  one value         -> show(frame)
           each rank sends its share
           of what the settings select
 ```

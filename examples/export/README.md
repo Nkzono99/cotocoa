@@ -25,5 +25,6 @@ cotocoa run examples/export/cotocoa.yaml --launcher mpiexec
 Slurmでは、3プロセス以上を確保したジョブの中で、`--launcher slurm` に替えて1回だけ実行します。
 
 `examples/export/` に `slice_0020.png` から `slice_0200.png` までの10枚ができます。
-`cotocoa.yaml` の `connections` を書き換えると、プログラムを変えずに別のものを取り出せます
+`cotocoa.yaml` の `every` や、断面の位置（`selection`）、まとめ方（`reduce`）を書き換えると、プログラムを変えずに別のものを取り出せます
 （[計算中のデータを取り出す](../../docs/EXPORT.md)）。
+接続を足したり消したりするときは、`viewer.py` の関数もそれに合わせます。
