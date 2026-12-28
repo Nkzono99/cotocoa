@@ -145,16 +145,25 @@ struct cotocoa_context {
     char phase[64];
 };
 
-/* cotocoa.c */
+static inline int ctco_groups_of(const ctco_program *a) { return a->ranks/a->group_size; }
+
+/* cotocoa_launch.c */
 void ctco_tell_launcher(char event);
+
+/* cotocoa.c */
 void ctco_waited(double started);      /* add the time since then to cotocoa_waited */
 void ctco_fatal(cotocoa_context *ctx, const char *format, ...);
-void ctco_status(cotocoa_context *ctx, const char *phase, const char *detail, int force);
-/* Wait until the last status is on the disk, but not longer than this. */
-void ctco_status_end(cotocoa_context *ctx, double seconds);
 void ctco_guard(const char *operation, double started);
 void ctco_wait_request(MPI_Request *request, const char *operation);
 MPI_Datatype ctco_mpi_type(int dtype);
+cotocoa_array_view ctco_make_view(const void *data, int dtype, int ndim, const int64_t *shape, int order);
+
+/* cotocoa_status.c */
+void ctco_status(cotocoa_context *ctx, const char *phase, const char *detail, int force);
+/* Wait until the last status is on the disk, but not longer than this. */
+void ctco_status_end(cotocoa_context *ctx, double seconds);
+
+/* cotocoa_send.c */
 int ctco_check_view(const char *name, const cotocoa_array_view *array, int any_size, cotocoa_error *error);
 /* The slot whose turn it is, after its previous content has been consumed. */
 int ctco_next_slot(cotocoa_context *ctx, int connection);
@@ -162,10 +171,16 @@ int ctco_next_slot(cotocoa_context *ctx, int connection);
 void ctco_pump(cotocoa_context *ctx);
 int ctco_slot_free(cotocoa_context *ctx, ctco_slot *slot);
 int ctco_reserve(cotocoa_context *ctx, int connection, int slot, size_t bytes);
-/* The data of a source rank's shared slot, with room for this many bytes. */
-char *ctco_view(cotocoa_context *ctx, int connection, int source, int slot, int pid, int fd, size_t bytes);
+void ctco_release_slot(ctco_route *route, ctco_slot *slot);
 void ctco_send_notice(cotocoa_context *ctx, int connection, ctco_slot *slot, int target);
 int ctco_consumer_rank(const cotocoa_context *ctx, int connection);
+void ctco_tickets_end(cotocoa_context *ctx);
+
+/* cotocoa_receive.c */
+/* The data of a source rank's shared slot, with room for this many bytes. */
+char *ctco_view(cotocoa_context *ctx, int connection, int source, int slot, int pid, int fd, size_t bytes);
+void ctco_drop_views(cotocoa_context *ctx, int connection);
+void ctco_answer(cotocoa_context *ctx, const ctco_notice *notice);
 
 /* cotocoa_shared.c */
 int ctco_shared_file(const char *name, int slots);          /* -1: not available */
@@ -177,22 +192,27 @@ void ctco_shared_unmap(char *data, size_t bytes);
 /* cotocoa_assembly.c: a box of the frame from consecutive elements, first axis first. */
 void ctco_place(char *frame, const int64_t *whole, const int64_t *offset, const int64_t *shape, const char *part, size_t unit);
 
-/* cotocoa_export.c */
+/* cotocoa_define.c */
 /* The selected points of a grid: point k of an axis is at low + k*stride. */
 typedef struct { int64_t low[3], stride[3], count[3]; int fixed[3]; } ctco_selection;
 /* Turn the configured ranges, whose axes exist, into grid points. Negative positions count from the end. */
 int ctco_choose(const char *connection, const cotocoa_grid *g, const ctco_range *ranges, int count, ctco_selection *s, cotocoa_error *error);
+void ctco_exports_check_unused(cotocoa_context *ctx);
+void ctco_exports_free(cotocoa_context *ctx);
+
+/* cotocoa_publish.c */
 /* n[0] x n[1] x n[2] elements of an array to those of type `wire` that are 1, into[1] and into[2] elements apart. */
 void ctco_copy_box(char *to, int wire, const char *from, int dtype, const int64_t *n, const int64_t *strides, const int64_t *into);
+
+/* cotocoa_export.c */
 /* Send the frames whose triggers are known by now. Every wait of a producer does this: others may wait for its share. */
 void ctco_exports_progress(cotocoa_context *ctx);
 void ctco_exports_settle(cotocoa_context *ctx);     /* waits for all of them */
 void ctco_exports_finish(cotocoa_context *ctx);
-void ctco_exports_check_unused(cotocoa_context *ctx);
-void ctco_exports_free(cotocoa_context *ctx);
+
+/* cotocoa_frames.c */
 /* Rank 0 of a consumer: a notice, and the first frame of which every share is there. news: something came. */
 void ctco_expect_frame(cotocoa_context *ctx, const ctco_notice *notice);
-void ctco_answer(cotocoa_context *ctx, const ctco_notice *notice);
 int ctco_next_frame(cotocoa_context *ctx, ctco_arrival *frame, int *news);
 /* On all its ranks; `frame` counts on rank 0. */
 void ctco_deliver_frame(cotocoa_context *ctx, const ctco_notice *notice, const ctco_arrival *frame, cotocoa_message *message);
